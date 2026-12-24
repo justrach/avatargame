@@ -3,6 +3,7 @@
 //
 //   npm run check:accounts                      Convex only, plus ws://localhost:8787 if it answers
 //   SERVER=ws://localhost:8793 npm run check:accounts
+//   SERVER=wss://... ORIGIN=https://your-site npm run check:accounts     a deployed server
 //
 // Needs .env.local with CONVEX_DEPLOY_KEY, CONVEX_URL, CONVEX_SITE_URL and WORLD_SECRET.
 // It stands in for Google with a test user made through `npx convex run testing:signInAs`.
@@ -22,6 +23,8 @@ const SITE = need('CONVEX_SITE_URL');
 const CLOUD = need('CONVEX_URL');
 const SECRET = need('WORLD_SECRET');
 const SERVER = (process.env.SERVER ?? 'ws://localhost:8787').replace(/\/$/, '');
+/** Needed when the world server only admits its own site (ALLOWED_ORIGINS). */
+const ORIGIN = process.env.ORIGIN;
 const REALM = 'acct-check';
 const tag = Math.random().toString(36).slice(2, 7);
 const EMAIL = `check-${tag}@test.invalid`;
@@ -67,7 +70,8 @@ interface Joined {
 /** Say hello to the world server and wait for it to let us in or turn us away. */
 function hello(extra: Record<string, unknown>, name: string): Promise<Joined> {
   return new Promise((resolve) => {
-    const ws = new WebSocket(`${SERVER}/ws?realm=${REALM}`);
+    // Node's WebSocket takes request headers as a second argument.
+    const ws: WebSocket = new (WebSocket as any)(`${SERVER}/ws?realm=${REALM}`, ORIGIN ? { headers: { Origin: ORIGIN } } : undefined);
     const j: Joined = { ws, welcome: null, prog: null, err: null, name: '' };
     const done = () => {
       clearTimeout(timer);
