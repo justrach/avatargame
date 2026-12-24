@@ -27,37 +27,37 @@ const ring = (n: number, r: number, y: number, make: (a: number, x: number, z: n
     return make(a, Math.sin(a) * r, Math.cos(a) * r);
   });
 const legs = (x: number, front: number, back: number, r: number, h: number): Part[] =>
-  [-1, 1].flatMap((s) => [front, back].map((z) => ({ g: cyl(r, r * 1.25, h, 5), c: INK2, p: [s * x, h / 2, z] }) as Part));
+  [-1, 1].flatMap((s) => [front, back].map((z) => ({ g: cyl(r, r * 1.25, h, 5), c: INK2, m: 'hide', p: [s * x, h / 2, z] }) as Part));
 
 const spikes = (n: number, r: number, y: number, len: number, tilt: number): Part[] =>
   Array.from({ length: n }, (_, i) => {
     const a = (i / n) * Math.PI * 2;
-    return { g: cone(len * 0.22, len, 4), c: INK2, p: [Math.sin(a) * r, y, Math.cos(a) * r], r: [Math.cos(a) * tilt, 0, -Math.sin(a) * tilt] };
+    return { g: cone(len * 0.22, len, 4), c: INK2, m: 'hide', p: [Math.sin(a) * r, y, Math.cos(a) * r], r: [Math.cos(a) * tilt, 0, -Math.sin(a) * tilt] };
   });
 
 const BODY: Record<number, Part[]> = {
   [GLOAMLING]: [
-    { g: ico(0.62, 1), c: INK, p: [0, 0.6, 0], s: [1, 0.9, 1.1], j: 0.14 },
+    { g: ico(0.62, 1), c: INK, m: 'hide', p: [0, 0.6, 0], s: [1, 0.9, 1.1], j: 0.14 },
     ...spikes(5, 0.3, 1.1, 0.6, 0.5),
-    { g: cone(0.13, 0.4, 4), c: INK2, p: [-0.3, 0.15, 0.2], r: [Math.PI, 0, 0] },
-    { g: cone(0.13, 0.4, 4), c: INK2, p: [0.3, 0.15, 0.2], r: [Math.PI, 0, 0] },
-    { g: cone(0.13, 0.4, 4), c: INK2, p: [0, 0.15, -0.35], r: [Math.PI, 0, 0] },
+    { g: cone(0.13, 0.4, 4), c: INK2, m: 'hide', p: [-0.3, 0.15, 0.2], r: [Math.PI, 0, 0] },
+    { g: cone(0.13, 0.4, 4), c: INK2, m: 'hide', p: [0.3, 0.15, 0.2], r: [Math.PI, 0, 0] },
+    { g: cone(0.13, 0.4, 4), c: INK2, m: 'hide', p: [0, 0.15, -0.35], r: [Math.PI, 0, 0] },
   ],
   [SPITTER]: [
-    { g: ico(0.5, 1), c: INK, p: [0, 0.45, 0], s: [1.2, 0.8, 1.2], j: 0.12 },
-    { g: cyl(0.14, 0.3, 0.9, 6), c: INK2, p: [0, 1, 0.05], r: [0.15, 0, 0] },
+    { g: ico(0.5, 1), c: INK, m: 'hide', p: [0, 0.45, 0], s: [1.2, 0.8, 1.2], j: 0.12 },
+    { g: cyl(0.14, 0.3, 0.9, 6), c: INK2, m: 'hide', p: [0, 1, 0.05], r: [0.15, 0, 0] },
     { g: ico(0.36, 1), c: 0x4a2c63, p: [0, 1.5, 0.2], j: 0.08 },
     { g: cone(0.26, 0.45, 6), c: 0x7a3f86, p: [0, 1.48, 0.55], r: [-Math.PI / 2, 0, 0] },
   ],
   [HULK]: [
-    { g: dode(1.15), c: INK, p: [0, 1.75, 0], s: [1.15, 0.95, 0.95], j: 0.2 },
-    { g: dode(0.55), c: INK2, p: [0, 2.65, 0.45], j: 0.1 },
-    { g: cyl(0.3, 0.42, 1.2, 5), c: INK2, p: [-0.55, 0.55, 0] },
-    { g: cyl(0.3, 0.42, 1.2, 5), c: INK2, p: [0.55, 0.55, 0] },
+    { g: dode(1.15), c: INK, m: 'hide', p: [0, 1.75, 0], s: [1.15, 0.95, 0.95], j: 0.2 },
+    { g: dode(0.55), c: INK2, m: 'hide', p: [0, 2.65, 0.45], j: 0.1 },
+    { g: cyl(0.3, 0.42, 1.2, 5), c: INK2, m: 'hide', p: [-0.55, 0.55, 0] },
+    { g: cyl(0.3, 0.42, 1.2, 5), c: INK2, m: 'hide', p: [0.55, 0.55, 0] },
     ...spikes(6, 0.8, 2.7, 0.8, 0.7),
   ],
   [NIGHTMAW]: [
-    { g: dode(2.5), c: INK, p: [0, 3.2, 0], s: [1.1, 0.95, 1.05], j: 0.4 },
+    { g: dode(2.5), c: INK, m: 'hide', p: [0, 3.2, 0], s: [1.1, 0.95, 1.05], j: 0.4 },
     { g: cyl(1.7, 1.4, 1, 9), c: 0x7a2348, p: [0, 2.6, 1.55], r: [Math.PI / 2, 0, 0] },
     ...Array.from({ length: 11 }, (_, i) => {
       const a = (i / 11) * Math.PI * 2;
@@ -65,27 +65,27 @@ const BODY: Record<number, Part[]> = {
     }),
     ...spikes(9, 1.8, 5.1, 1.9, 0.6),
     ...[-1, 1].flatMap((s) => [
-      { g: cyl(0.5, 0.75, 1.8, 6), c: INK2, p: [s * 1.3, 0.85, 0.5] } as Part,
-      { g: cyl(0.5, 0.75, 1.8, 6), c: INK2, p: [s * 1.3, 0.85, -1.1] } as Part,
+      { g: cyl(0.5, 0.75, 1.8, 6), c: INK2, m: 'hide', p: [s * 1.3, 0.85, 0.5] } as Part,
+      { g: cyl(0.5, 0.75, 1.8, 6), c: INK2, m: 'hide', p: [s * 1.3, 0.85, -1.1] } as Part,
     ]),
   ],
   // Three lumps with seams between them: it is plainly going to come apart.
   [KNOT]: [
-    { g: ico(0.62, 1), c: INK, p: [-0.42, 0.55, 0.05], j: 0.14 },
-    { g: ico(0.58, 1), c: INK2, p: [0.45, 0.5, -0.1], j: 0.14 },
-    { g: ico(0.52, 1), c: INK, p: [0.02, 1.2, 0.02], j: 0.12 },
+    { g: ico(0.62, 1), c: INK, m: 'hide', p: [-0.42, 0.55, 0.05], j: 0.14 },
+    { g: ico(0.58, 1), c: INK2, m: 'hide', p: [0.45, 0.5, -0.1], j: 0.14 },
+    { g: ico(0.52, 1), c: INK, m: 'hide', p: [0.02, 1.2, 0.02], j: 0.12 },
     { g: new THREE.TorusGeometry(0.34, 0.05, 4, 8), c: SEAM, p: [0.02, 0.56, 0], r: [0, Math.PI / 2, 0] },
     { g: new THREE.TorusGeometry(0.36, 0.05, 4, 8), c: SEAM, p: [0.02, 0.88, 0], r: [Math.PI / 2, 0, 0] },
   ],
   [KNOTLING]: [
-    { g: ico(0.36, 1), c: INK, p: [0, 0.38, 0], j: 0.1 },
-    { g: cone(0.1, 0.36, 4), c: INK2, p: [0, 0.74, -0.14], r: [-0.5, 0, 0] },
+    { g: ico(0.36, 1), c: INK, m: 'hide', p: [0, 0.38, 0], j: 0.1 },
+    { g: cone(0.1, 0.36, 4), c: INK2, m: 'hide', p: [0, 0.74, -0.14], r: [-0.5, 0, 0] },
   ],
   // Long, low and all pointing one way.
   [GLASSHORN]: [
-    { g: dode(0.8), c: INK, p: [0, 0.95, -0.15], s: [0.95, 0.85, 1.45], j: 0.16 },
-    { g: dode(0.5), c: INK2, p: [0, 1.3, -0.8], s: [1.15, 1, 1], j: 0.1 },
-    { g: box(0.95, 0.5, 0.75), c: INK2, p: [0, 0.85, 0.98], r: [0.25, 0, 0], j: 0.08 },
+    { g: dode(0.8), c: INK, m: 'hide', p: [0, 0.95, -0.15], s: [0.95, 0.85, 1.45], j: 0.16 },
+    { g: dode(0.5), c: INK2, m: 'hide', p: [0, 1.3, -0.8], s: [1.15, 1, 1], j: 0.1 },
+    { g: box(0.95, 0.5, 0.75), c: INK2, m: 'hide', p: [0, 0.85, 0.98], r: [0.25, 0, 0], j: 0.08 },
     { g: cone(0.24, 1.6, 5), c: GLASS, p: [0, 1.02, 1.85], r: [Math.PI / 2 - 0.25, 0, 0] },
     { g: cone(0.13, 0.62, 4), c: GLASS, p: [-0.44, 1.22, 1.12], r: [Math.PI / 2 - 0.7, 0, 0.5] },
     { g: cone(0.13, 0.62, 4), c: GLASS, p: [0.44, 1.22, 1.12], r: [Math.PI / 2 - 0.7, 0, -0.5] },
@@ -93,24 +93,24 @@ const BODY: Record<number, Part[]> = {
   ],
   // A flat lid ringed with spines. Buried, the spines are all you see.
   [UNDERLURK]: [
-    { g: cyl(0.8, 0.95, 0.4, 9), c: INK, p: [0, 0.38, 0], j: 0.1 },
-    { g: cyl(0.5, 0.78, 0.22, 9), c: INK2, p: [0, 0.68, 0], j: 0.06 },
+    { g: cyl(0.8, 0.95, 0.4, 9), c: INK, m: 'hide', p: [0, 0.38, 0], j: 0.1 },
+    { g: cyl(0.5, 0.78, 0.22, 9), c: INK2, m: 'hide', p: [0, 0.68, 0], j: 0.06 },
     ...spikes(8, 0.76, 0.88, 0.8, 0.6),
-    ...ring(6, 0.92, 0.2, (a, x, z) => ({ g: cone(0.09, 0.5, 4), c: INK2, p: [x, 0.2, z], r: [Math.PI + Math.cos(a) * 0.5, 0, -Math.sin(a) * 0.5] })),
-    { g: cyl(0.05, 0.07, 0.5, 4), c: INK2, p: [-0.22, 1, 0.45], r: [0.3, 0, 0.15] },
-    { g: cyl(0.05, 0.07, 0.5, 4), c: INK2, p: [0.22, 1, 0.45], r: [0.3, 0, -0.15] },
+    ...ring(6, 0.92, 0.2, (a, x, z) => ({ g: cone(0.09, 0.5, 4), c: INK2, m: 'hide', p: [x, 0.2, z], r: [Math.PI + Math.cos(a) * 0.5, 0, -Math.sin(a) * 0.5] })),
+    { g: cyl(0.05, 0.07, 0.5, 4), c: INK2, m: 'hide', p: [-0.22, 1, 0.45], r: [0.3, 0, 0.15] },
+    { g: cyl(0.05, 0.07, 0.5, 4), c: INK2, m: 'hide', p: [0.22, 1, 0.45], r: [0.3, 0, -0.15] },
   ],
   // A hanging chrysalis. The wings and the halo are separate so they can move.
   [MENDMOTH]: [
-    { g: cone(0.3, 1.1, 6), c: INK, p: [0, 0.75, 0], r: [Math.PI, 0, 0], j: 0.06 },
-    { g: ico(0.3, 1), c: INK2, p: [0, 1.42, 0.02], j: 0.06 },
-    { g: cyl(0.02, 0.02, 0.5, 3), c: INK2, p: [-0.14, 1.85, 0.1], r: [0.3, 0, 0.3] },
-    { g: cyl(0.02, 0.02, 0.5, 3), c: INK2, p: [0.14, 1.85, 0.1], r: [0.3, 0, -0.3] },
+    { g: cone(0.3, 1.1, 6), c: INK, m: 'hide', p: [0, 0.75, 0], r: [Math.PI, 0, 0], j: 0.06 },
+    { g: ico(0.3, 1), c: INK2, m: 'hide', p: [0, 1.42, 0.02], j: 0.06 },
+    { g: cyl(0.02, 0.02, 0.5, 3), c: INK2, m: 'hide', p: [-0.14, 1.85, 0.1], r: [0.3, 0, 0.3] },
+    { g: cyl(0.02, 0.02, 0.5, 3), c: INK2, m: 'hide', p: [0.14, 1.85, 0.1], r: [0.3, 0, -0.3] },
   ],
   // Squat, with a crown of ice it throws from.
   [RIMEBACK]: [
-    { g: ico(0.95, 1), c: INK, p: [0, 0.55, -0.1], s: [1.05, 0.62, 1.2], j: 0.14 },
-    { g: dode(0.38), c: INK2, p: [0, 0.5, 1], j: 0.08 },
+    { g: ico(0.95, 1), c: INK, m: 'hide', p: [0, 0.55, -0.1], s: [1.05, 0.62, 1.2], j: 0.14 },
+    { g: dode(0.38), c: INK2, m: 'hide', p: [0, 0.5, 1], j: 0.08 },
     { g: cone(0.22, 1.25, 5), c: RIME, p: [0, 1.45, -0.2], r: [-0.15, 0, 0] },
     { g: cone(0.17, 0.95, 5), c: RIME, p: [-0.42, 1.2, -0.05], r: [-0.1, 0, 0.4] },
     { g: cone(0.17, 0.95, 5), c: RIME, p: [0.42, 1.2, -0.05], r: [-0.1, 0, -0.4] },
@@ -120,8 +120,8 @@ const BODY: Record<number, Part[]> = {
   ],
   // Tall, robed, and wearing an empty lantern cage for a head. The lights inside are not its own.
   [WICKEATER]: [
-    { g: cyl(0.35, 1.15, 2.6, 8), c: INK, p: [0, 1.3, 0], j: 0.18 },
-    { g: dode(0.62), c: INK2, p: [0, 2.7, 0.1], s: [1.5, 0.7, 1], j: 0.12 },
+    { g: cyl(0.35, 1.15, 2.6, 8), c: INK, m: 'hide', p: [0, 1.3, 0], j: 0.18 },
+    { g: dode(0.62), c: INK2, m: 'hide', p: [0, 2.7, 0.1], s: [1.5, 0.7, 1], j: 0.12 },
     ...spikes(7, 0.6, 2.95, 0.7, 0.9),
     { g: cyl(0.5, 0.42, 0.1, 6), c: BONE, p: [0, 3.1, 0.25] },
     { g: cyl(0.3, 0.5, 0.12, 6), c: BONE, p: [0, 3.95, 0.25] },
@@ -155,8 +155,8 @@ const EYES: Record<number, [number, number, number, number][]> = {
 };
 const bodyGeo = new Map<number, THREE.BufferGeometry>();
 const eyeGeo = ico(1, 1);
-const armGeo = build([{ g: cyl(0.28, 0.42, 1.7, 5), c: INK2, p: [0, -0.8, 0], j: 0.08 }, { g: dode(0.55), c: INK, p: [0, -1.75, 0], j: 0.12 }], 4);
-const clawGeo = build([{ g: cyl(0.12, 0.16, 1.9, 5), c: INK2, p: [0, -0.9, 0], j: 0.06 }, { g: cone(0.2, 0.65, 4), c: BONE, p: [0, -2.1, 0], r: [Math.PI, 0, 0] }], 5);
+const armGeo = build([{ g: cyl(0.28, 0.42, 1.7, 5), c: INK2, m: 'hide', p: [0, -0.8, 0], j: 0.08 }, { g: dode(0.55), c: INK, p: [0, -1.75, 0], j: 0.12 }], 4);
+const clawGeo = build([{ g: cyl(0.12, 0.16, 1.9, 5), c: INK2, m: 'hide', p: [0, -0.9, 0], j: 0.06 }, { g: cone(0.2, 0.65, 4), c: BONE, p: [0, -2.1, 0], r: [Math.PI, 0, 0] }], 5);
 // A flat triangle of wing, hinged at its root and reaching out along +x.
 const wingGeo = build([
   { g: cone(0.5, 1.35, 3), c: DUSK, p: [0.72, 0.22, 0], r: [0, 0, -Math.PI / 2 + 0.3], s: [1, 1, 0.1] },

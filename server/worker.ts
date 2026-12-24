@@ -110,6 +110,8 @@ export class Realm extends DurableObject<Env> {
     this.sim ??= new Sim(new WorldGen(realmSeed(realm), 900), this.cloud.store, realm);
     const sim = this.sim;
     const { 0: client, 1: server } = new WebSocketPair();
+    // The runtime's default is Blob, which can only be read later. Commands are wanted now, in order.
+    server.binaryType = 'arraybuffer';
     server.accept();
     const s = sim.connect({ send: (d) => server.send(d), close: (c, r) => server.close(c, r) });
     const link = { heard: Date.now(), close: () => server.close(1001, 'silent') };

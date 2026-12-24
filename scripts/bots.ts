@@ -120,13 +120,17 @@ function bot(i: number) {
     stats.sent += frame.length;
     ws.send(frame);
   }, 1000 / 30);
-  return () => {
-    clearInterval(t);
-    ws.close();
+  return {
+    /** Whether the server has ever acted on a command from this bot. */
+    heard: () => view.me.a > 0,
+    stop() {
+      clearInterval(t);
+      ws.close();
+    },
   };
 }
 
-const stops = Array.from({ length: count }, (_, i) => bot(i));
+const bots = Array.from({ length: count }, (_, i) => bot(i));
 const report = () => {
   const g = stats.gaps.sort((a, b) => a - b);
   const per = (n: number) => (n / 1024 / count / (secs || 1)).toFixed(2);
@@ -138,7 +142,9 @@ const report = () => {
 if (secs)
   setTimeout(() => {
     report();
-    stops.forEach((s) => s());
-    setTimeout(() => process.exit(0), 300);
+    const deaf = bots.filter((b) => !b.heard()).length;
+    if (deaf) console.log(`FAILED: the server never acted on input from ${deaf} of ${count} bots`);
+    bots.forEach((b) => b.stop());
+    setTimeout(() => process.exit(deaf ? 1 : 0), 300);
   }, secs * 1000);
 else console.log(`${count} bots in "${realm}" on ${server}. Ctrl+C to stop.`);
