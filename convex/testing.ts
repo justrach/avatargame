@@ -1,0 +1,32 @@
+import { v } from 'convex/values';
+import { internalAction } from './_generated/server';
+import { createAuth } from './auth.ts';
+
+// Stand-ins for the Google step, so everything after it can be tested without Google.
+// Internal: they run only from the dashboard or `npx convex run`, never from a browser.
+
+/** Make a user and a session the way a finished sign-in would, and return the session token. */
+export const signInAs = internalAction({
+  args: { email: v.string(), name: v.string() },
+  handler: async (ctx, { email, name }) => {
+    if (!email.endsWith('@test.invalid')) throw new Error('Test users must use an @test.invalid address.');
+    const { internalAdapter } = await createAuth(ctx).$context;
+    const user = (await internalAdapter.findUserByEmail(email))?.user ?? (await internalAdapter.createUser({ email, name, emailVerified: true }, { method: 'admin' }));
+    const session = await internalAdapter.createSession(user.id);
+    return { userId: user.id, sessionToken: session.token };
+  },
+});
+
+/** Remove a test user and their sessions from the sign-in tables. Game data goes with world:purge. */
+export const removeUser = internalAction({
+  args: { email: v.string() },
+  handler: async (ctx, { email }) => {
+    if (!email.endsWith('@test.invalid')) throw new Error('Only @test.invalid users can be removed this way.');
+    const { internalAdapter } = await createAuth(ctx).$context;
+    const found = await internalAdapter.findUserByEmail(email);
+    if (!found) return { removed: false };
+    await internalAdapter.deleteUserSessions(found.user.id);
+    await internalAdapter.deleteUser(found.user.id);
+    return { removed: true, userId: found.user.id };
+  },
+});

@@ -13,8 +13,11 @@
     "deploy:server": "wrangler deploy"
   },
   "dependencies": {
+    "@convex-dev/better-auth": "^0.13.1",
     "@fontsource/alegreya-sans": "^5.3.1",
     "@fontsource/londrina-solid": "^5.3.1",
+    "better-auth": "~1.7.32",
+    "convex": "^1.52.0",
     "three": "^0.188.0"
   },
   "devDependencies": {
