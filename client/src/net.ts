@@ -1,5 +1,6 @@
 import type { ClientMsg, ServerMsg } from '../../shared/protocol.ts';
 import { realmSeed, WorldGen } from '../../shared/world.ts';
+import { CLEAN, conditionsFrom, delayer, isClean } from './netsim.ts';
 
 export interface Link {
   send(m: ClientMsg): void;
@@ -22,7 +23,13 @@ export const realmName = () => {
   return r || 'main';
 };
 
+/** Development only: ?lag=120&jitter=30&loss=2 makes a local connection behave like a poor one. */
+export const shaping = import.meta.env.DEV ? conditionsFrom(location.search) : CLEAN;
+const now = (f: () => void) => f();
+
 export function connect(realm: string, ev: LinkEvents): Link {
+  const up = isClean(shaping) ? now : delayer(shaping);
+  const down = isClean(shaping) ? now : delayer(shaping);
   const ws = new WebSocket(`${SERVER!.replace(/^http/, 'ws').replace(/\/$/, '')}/ws?realm=${realm}`);
   let done = false;
   const finish = () => {
@@ -36,11 +43,11 @@ export function connect(realm: string, ev: LinkEvents): Link {
     if (ws.readyState !== WebSocket.OPEN) finish();
   }, 8000);
   ws.onopen = () => ev.open();
-  ws.onmessage = (e) => ev.message(JSON.parse(e.data));
+  ws.onmessage = (e) => down(() => ev.message(JSON.parse(e.data)));
   ws.onclose = finish;
   ws.onerror = finish;
   return {
-    send: (m) => ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify(m)),
+    send: (m) => up(() => ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify(m))),
     close: () => {
       done = true;
       clearTimeout(timer);
