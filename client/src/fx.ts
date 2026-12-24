@@ -4,6 +4,7 @@ import {
   EMBER, GALE, MOB_CHARGE, MOB_DRAIN, MOB_ERUPT, MOB_LOB, MOB_MEND, MOB_NOVA, MOB_SLAM, MOB_SPIT, MOB_SWEEP, moveAt, SLOTS, STONE, TIDE, VOLT, ELEMENTS,
 } from '../../shared/moves.ts';
 import type { WorldGen } from '../../shared/world.ts';
+import { surfaced } from './detail.ts';
 import { box, build, cone, cyl, dode, ico } from './geo.ts';
 
 const V = THREE.Vector3;
@@ -180,13 +181,13 @@ interface ZoneFx {
   acc: number;
 }
 
-const solid = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
+const solid = surfaced(new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true }));
 const bright = (c: number, k = 1.8) => new THREE.MeshBasicMaterial({ color: new THREE.Color(c).multiplyScalar(k) });
 const ringGeo = new THREE.RingGeometry(0.88, 1, 40).rotateX(-Math.PI / 2);
 const discGeo = new THREE.CircleGeometry(1, 28).rotateX(-Math.PI / 2);
-const rockGeo = build([{ g: dode(0.42), c: 0xa9783f, j: 0.14 }], 3);
-const spikeGeo = build([{ g: cone(0.55, 2.6, 5), c: 0xa9783f, p: [0, 1, 0], j: 0.2 }, { g: cone(0.35, 1.6, 4), c: 0x8a5f33, p: [0.6, 0.5, 0.2], r: [0, 0, -0.4], j: 0.1 }], 5);
-const slabGeo = build([{ g: box(1.7, 4.2, 1), c: 0xa9783f, p: [0, 1.2, 0], j: 0.35 }, { g: box(1, 0.4, 1.2), c: 0xc79a55, p: [0.1, 3.1, 0], j: 0.15 }], 7);
+const rockGeo = build([{ g: dode(0.42), c: 0xa9783f, m: 'rock', j: 0.14 }], 3);
+const spikeGeo = build([{ g: cone(0.55, 2.6, 5), c: 0xa9783f, m: 'rock', p: [0, 1, 0], j: 0.2 }, { g: cone(0.35, 1.6, 4), c: 0x8a5f33, m: 'rock', p: [0.6, 0.5, 0.2], r: [0, 0, -0.4], j: 0.1 }], 5);
+const slabGeo = build([{ g: box(1.7, 4.2, 1), c: 0xa9783f, m: 'rock', p: [0, 1.2, 0], j: 0.35 }, { g: box(1, 0.4, 1.2), c: 0xc79a55, m: 'rock', p: [0.1, 3.1, 0], j: 0.15 }], 7);
 const bladeGeo = new THREE.TorusGeometry(0.62, 0.07, 3, 10, Math.PI).rotateX(Math.PI / 2).translate(0, 0, -0.35);
 const waveGeo = (() => {
   // A curling lip of water, extruded sideways.
