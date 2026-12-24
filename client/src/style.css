@@ -100,7 +100,7 @@ svg.ic { width: 1em; height: 1em; display: block; fill: currentColor; }
 .mv.poor { opacity: 0.55; }
 /* Not earned yet: dim, with the level it opens at where the countdown would be. */
 .mv.locked { opacity: 0.45; }
-.mv.locked em { font-size: 14px; letter-spacing: 0.02em; }
+.mv.locked em { font-size: 12.5px; width: 42px; }
 /* A spark is out: the button is lit until you take the trip back or it fades. */
 .mv.live { background: color-mix(in srgb, var(--el) 62%, #171228); animation: full 0.5s infinite alternate; }
 .mv.live svg { color: #fffaf0; }
@@ -236,6 +236,10 @@ body.touch .chat { top: 116px; }
   .mv { gap: 6px; padding: 0 7px; }
   .mv svg { font-size: 21px; }
   .mv b { font-size: 15px; }
+  /* The icon column is narrower here, so what sits over it has to be too. */
+  .mv em, .mv.locked em { width: 35px; }
+  .mv em { font-size: 22px; }
+  .mv.locked em { font-size: 11px; }
 }
 /* Six moves in a narrow window: the names give way first, then only icons and keys are left. */
 @media (max-width: 940px) {
