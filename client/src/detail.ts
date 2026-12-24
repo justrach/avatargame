@@ -53,18 +53,26 @@ export function setDetail(amount: number, anisotropy: number) {
     }
 }
 
-const worker = new Worker(new URL('./surface/paint.worker.ts', import.meta.url), { type: 'module' });
-worker.onmessage = (e: MessageEvent<{ done?: boolean; layer: number; a: Uint8Array; b: Uint8Array }>) => {
-  if (e.data.done) return worker.terminate();
-  const { layer, a, b } = e.data;
-  (texA.image.data as Uint8Array).set(a, layer * SIZE * SIZE * 4);
-  (texB.image.data as Uint8Array).set(b, layer * SIZE * SIZE);
-  for (const t of [texA, texB]) {
-    t.addLayerUpdate(layer);
-    t.needsUpdate = true;
-  }
-};
-worker.postMessage({ size: SIZE });
+/** Stacks that have been to the graphics card once. Sending single layers before that would leave the rest of the stack black. */
+const sent = new Set<THREE.Texture>();
+for (const t of [texA, texB]) t.onUpdate = () => void sent.add(t);
+
+// A few workers share the painting: enough to finish soon, few enough to leave the game its own core.
+const HANDS = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 4) >> 1));
+for (let first = 0; first < HANDS; first++) {
+  const worker = new Worker(new URL('./surface/paint.worker.ts', import.meta.url), { type: 'module' });
+  worker.onmessage = (e: MessageEvent<{ done?: boolean; layer: number; a: Uint8Array; b: Uint8Array }>) => {
+    if (e.data.done) return worker.terminate();
+    const { layer, a, b } = e.data;
+    (texA.image.data as Uint8Array).set(a, layer * SIZE * SIZE * 4);
+    (texB.image.data as Uint8Array).set(b, layer * SIZE * SIZE);
+    for (const t of [texA, texB]) {
+      if (sent.has(t)) t.addLayerUpdate(layer);
+      t.needsUpdate = true;
+    }
+  };
+  worker.postMessage({ size: SIZE, first, step: HANDS });
+}
 
 export const SURF_GLSL = /* glsl */ `
   uniform highp sampler2DArray uSurfA;
