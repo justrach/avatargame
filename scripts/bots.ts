@@ -3,6 +3,7 @@
 //   npm run bots -- 8 friends 60      realm "friends", stop after 60 seconds
 //   SERVER=wss://... npm run bots     against a deployed server
 //   ORIGIN=https://your-site ...      when that server only admits its own site (ALLOWED_ORIGINS)
+import net from 'node:net';
 import { packCmd, PROTOCOL, type Snapshot } from '../shared/protocol.ts';
 import { MOVES } from '../shared/moves.ts';
 import { RING } from '../shared/world.ts';
@@ -10,10 +11,25 @@ import { RING } from '../shared/world.ts';
 const count = Number(process.argv[2] ?? 4);
 const realm = process.argv[3] ?? 'main';
 const secs = Number(process.argv[4] ?? 0);
-const server = process.env.SERVER ?? 'ws://localhost:8787';
+//   WIRE=1 ...                        also count real bytes on the wire (after compression); ws:// only
+let server = process.env.SERVER ?? 'ws://localhost:8787';
 const origin = process.env.ORIGIN;
+const wire = { up: 0, down: 0 };
+if (process.env.WIRE) {
+  // A plain TCP relay in front of the server, so what we count is what the network carries.
+  const to = new URL(server.replace(/^ws/, 'http'));
+  const relay = net.createServer((c) => {
+    const s = net.connect(Number(to.port || 80), to.hostname);
+    c.on('data', (d) => (wire.up += d.length)).pipe(s);
+    s.on('data', (d) => (wire.down += d.length)).pipe(c);
+    for (const x of [c, s]) x.on('error', () => (c.destroy(), s.destroy()));
+  });
+  await new Promise<void>((r) => relay.listen(0, '127.0.0.1', r));
+  relay.unref();
+  server = `ws://127.0.0.1:${(relay.address() as net.AddressInfo).port}`;
+}
 const NAMES = ['Moss', 'Pike', 'Juno', 'Tansy', 'Oren', 'Fable', 'Wisp', 'Bellamy', 'Sorrel', 'Quince', 'Marlow', 'Teasel'];
-const stats = { snaps: 0, bytes: 0, gapMax: 0, gaps: [] as number[], errors: 0, kills: 0 };
+const stats = { snaps: 0, bytes: 0, sent: 0, gapMax: 0, gaps: [] as number[], steps: [] as number[], errors: 0, kills: 0 };
 
 function bot(i: number) {
   // Node's WebSocket takes request headers as a second argument; browsers set Origin themselves.
@@ -38,6 +54,8 @@ function bot(i: number) {
       }
       last = now;
       stats.snaps++;
+      // Server clock between snapshots: how evenly the world itself is ticking.
+      if (me) stats.steps.push(m.n - me.n);
       me = m;
     } else if (m.t === 'err') console.log(name, m.m);
     else if (m.t === 'kill' && m.a === name) stats.kills++;
@@ -76,7 +94,9 @@ function bot(i: number) {
     } else if (Math.hypot(mx, mz) < 3) goal = { x: RING.x + (Math.random() - 0.5) * 26, z: RING.z + (Math.random() - 0.5) * 26 };
     const l = Math.max(1, Math.hypot(mx, mz));
     const c = [0, 1].map((k) => packCmd({ seq: ++seq, mx: mx / l, mz: mz / l, yaw: f ? ay : Math.atan2(mx, mz), btn: Math.random() < 0.02 ? 1 : 0, cast: k ? 0 : cast, ay, ap, ad }));
-    ws.send(JSON.stringify({ t: 'i', c }));
+    const out = JSON.stringify({ t: 'i', c });
+    stats.sent += out.length;
+    ws.send(out);
   }, 1000 / 15);
   return () => {
     clearInterval(t);
@@ -87,7 +107,11 @@ function bot(i: number) {
 const stops = Array.from({ length: count }, (_, i) => bot(i));
 const report = () => {
   const g = stats.gaps.sort((a, b) => a - b);
-  console.log(`${count} bots: ${stats.snaps} snapshots, gap median ${g[g.length >> 1]?.toFixed(0)} ms, p99 ${g[Math.floor(g.length * 0.99)]?.toFixed(0)} ms, max ${stats.gapMax.toFixed(0)} ms, ${(stats.bytes / 1024 / count / (secs || 1)).toFixed(1)} KB/s each, ${stats.kills} KOs, ${stats.errors} errors`);
+  const per = (n: number) => (n / 1024 / count / (secs || 1)).toFixed(2);
+  const st = stats.steps.sort((a, b) => a - b);
+  console.log(`server time between snapshots: median ${st[st.length >> 1]} ms, p99 ${st[Math.floor(st.length * 0.99)]} ms, max ${st.at(-1)} ms`);
+  console.log(`${count} bots: ${stats.snaps} snapshots (${(stats.snaps / count / (secs || 1)).toFixed(1)}/s each), gap median ${g[g.length >> 1]?.toFixed(0)} ms, p99 ${g[Math.floor(g.length * 0.99)]?.toFixed(0)} ms, max ${stats.gapMax.toFixed(0)} ms, ${stats.kills} KOs, ${stats.errors} errors`);
+  console.log(`payload per bot: ${per(stats.bytes)} KB/s down, ${per(stats.sent)} KB/s up${process.env.WIRE ? `; on the wire: ${per(wire.down)} KB/s down, ${per(wire.up)} KB/s up` : ''}`);
 };
 if (secs)
   setTimeout(() => {
