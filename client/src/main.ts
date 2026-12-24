@@ -4,12 +4,15 @@ import '@fontsource/alegreya-sans/latin-500.css';
 import '@fontsource/alegreya-sans/latin-700.css';
 import './style.css';
 import * as THREE from 'three';
-import { ACT_NOVA, ACT_SLAM, DUMMY, MOBS, NIGHTMAW } from '../../shared/mobs.ts';
-import { CAST_DODGE, CAST_ULT, DODGE, ELEMENTS, EMBER, FOCUS_REGEN, GALE, MOB_SLAM, moveAt, moveIndex, MOVES, OVERGLOW, REACTIONS, SLOTS, STONE, TIDE, VOLT } from '../../shared/moves.ts';
-import { clamp, lerp } from '../../shared/noise.ts';
-import { applyBlink, applyImpulse, BTN_JUMP, newBody, stepBody, STEP, type Body, type Mods } from '../../shared/physics.ts';
+import { ACT_CALL, ACT_DAZE, ACT_ERUPT, ACT_NOVA, ACT_RUSH, ACT_SLAM, ACT_SWEEP, DUMMY, MOBS } from '../../shared/mobs.ts';
 import {
-  F_BURN, F_DEAD, F_GLIDE, F_GROUND, F_OVERGLOW, F_SAFE, F_SOAK, F_SWIM, GUILD_COLORS, MAX_CMDS, PROTOCOL, quantCmd, REWIND_MAX_MS,
+  BRACE_SPEED, CAST_DODGE, CAST_ULT, castOf, CHANNEL_SPEED, DODGE, ELEMENTS, EMBER, flies, FOCUS_REGEN, GALE, MOB_LOB, MOB_SLAM, MOB_SPIT, moveAt, moveIndex,
+  MOVES, OVERGLOW, REACTIONS, RECALL_LOCK, SLOT_LEVELS, slotOf, SLOTS, STONE, TIDE, VOLT,
+} from '../../shared/moves.ts';
+import { clamp, lerp } from '../../shared/noise.ts';
+import { applyBlink, applyImpulse, BTN_AIM, BTN_JUMP, newBody, stepBody, STEP, type Body, type Mods } from '../../shared/physics.ts';
+import {
+  cdAt, F_BRACE, F_BURN, F_DEAD, F_GLIDE, F_GROUND, F_HIDE, F_MARK, F_OVERGLOW, F_SAFE, F_SOAK, F_SWIM, GUILD_COLORS, MAX_CMDS, PROTOCOL, quantCmd, REWIND_MAX_MS,
   type BeaconView, type ClientMsg, type Ev, type Look, type MeState, type RosterEntry, type ServerMsg, type SnapView,
 } from '../../shared/protocol.ts';
 import { turnTo } from '../../shared/track.ts';
@@ -136,6 +139,13 @@ let focus = 100;
 let myEl = 0;
 let cds = new Map<string, { end: number; seq: number }>();
 let focusSeq = 0;
+let chanUntil = 0; // holding a beam until then
+let braceUntil = 0; // braced for a counter until then
+let sparkUntil = 0; // a recall spark is out until then, so the next press is the trip back
+// Beams and braces slow the walk. The server's speed includes that once it has seen the cast; until then, guess.
+let drag = { until: 0, seq: 0, by: 1 };
+// A line someone has tied to us: who holds it, how long it is, and when it lets go.
+let leash: { id: number; from: number; r: number; until: number } | null = null;
 let epochOff = 0;
 let deadUntil = 0;
 let deadBy: string | null = null;
@@ -153,13 +163,14 @@ const lamp = new THREE.PointLight(0xffa040, 0, 16, 1.5);
 scene.add(lamp);
 
 const fx = new Fx(scene, gen, (id, out) => {
-  if (id === myId) out.copy(myPos);
-  else {
-    const r = remotes.get(id);
-    if (!r) return false;
-    out.copy(r.p);
+  if (id === myId) {
+    out.copy(myPos);
+    return 1.9;
   }
-  return true;
+  const r = remotes.get(id);
+  if (!r) return 0;
+  out.copy(r.p);
+  return r.mob >= 0 ? MOBS[r.mob].height : 1.9;
 });
 
 // ----------------------------------------------------------------- nameplates
@@ -277,7 +288,13 @@ const ui: Ui = new Ui(
       input.sens = v;
       localStorage.setItem('ww.sens', String(v));
     },
-    press: (s, d) => (d ? input.press(s) : input.unpress(s)),
+    press: (s, d) => {
+      if (!d) return input.unpress(s);
+      input.press(s);
+      // On a phone there is no hint under the button, so say why nothing happened.
+      const need = SLOT_LEVELS[s];
+      if ((ui.prog?.lvl ?? 1) < need) ui.toast(`${MOVES[myEl][s].name} opens at level ${need}.`);
+    },
     special: (c) => input.queue(c),
     element: pickElement,
     use: () => send({ t: 'use' }),
@@ -416,6 +433,9 @@ function reset() {
   rtt = NaN;
   me = null;
   cds = new Map();
+  chanUntil = braceUntil = sparkUntil = 0;
+  drag = { until: 0, seq: 0, by: 1 };
+  leash = null;
   deadBy = null;
   ui.down(null);
 }
@@ -555,7 +575,7 @@ function refreshBanner() {
 
 // ------------------------------------------------------------------ snapshots
 
-const CD_KEYS = ELEMENTS.map((_, el) => [0, 1, 2, 3].map((i) => `${el}:${i}`));
+const CD_KEYS = MOVES.map((set, el) => set.map((_, i) => `${el}:${i}`));
 
 function onSnapshot(s: SnapView, at: number) {
   playout.arrive(s.time, s.prev, at);
@@ -589,7 +609,7 @@ function onSnapshot(s: SnapView, at: number) {
     ui.down(null);
   }
   const t = nowS();
-  for (let i = 0; i < 4; i++) syncCd(CD_KEYS[myEl][i], me.cd[i], t);
+  for (let i = 0; i < SLOTS; i++) syncCd(CD_KEYS[myEl][i], me.cd[cdAt(i)], t);
   syncCd('dodge', me.cd[4], t);
   if (me.a >= focusSeq) focus = me.fo;
 
@@ -606,7 +626,7 @@ function syncCd(key: string, left: number, t: number) {
 
 const modsNow: Mods = { speed: 1, locked: false, tide: false, gale: false };
 function mods(): Mods {
-  modsNow.speed = me?.sp ?? 1;
+  modsNow.speed = (me?.sp ?? 1) * (me && me.a < drag.seq && nowS() < drag.until ? drag.by : 1);
   modsNow.locked = !!me?.lk;
   modsNow.tide = myEl === TIDE;
   modsNow.gale = myEl === GALE;
@@ -619,12 +639,28 @@ function advance(b: Body, c: PredCmd) {
   if (c.kick) {
     if (c.cast === CAST_DODGE) applyImpulse(b, Math.hypot(c.mx, c.mz) > 0.1 ? Math.atan2(c.mx, c.mz) : c.yaw, DODGE.impulse, 0);
     else {
-      const mv = MOVES[myEl][c.cast - 1];
+      const mv = MOVES[myEl][slotOf(c.cast)];
       if (mv.kind === 'dash') applyImpulse(b, c.ay, mv.impulse![0], mv.impulse![1]);
       else if (mv.kind === 'blink') applyBlink(b, c.ay, mv.range!, gen, fx.walls);
     }
   }
   stepBody(b, c, m, gen, fx.walls, STEP);
+  if (leash) reel(b, leash);
+}
+
+/** Mirrors the server's tether, so being hauled back does not look like lag: past the end of the line, you are reeled in. */
+function reel(b: Body, l: NonNullable<typeof leash>) {
+  const holder = remotes.get(l.from);
+  if (!holder || nowS() > l.until) return void (leash = null);
+  const dx = holder.p.x - b.x;
+  const dz = holder.p.z - b.z;
+  const d = Math.hypot(dx, dz) || 0.001;
+  if (d <= l.r) return;
+  const toward = (b.vx * dx + b.vz * dz) / d;
+  const want = Math.min(14, 4 + (d - l.r) * 6);
+  if (toward >= want) return;
+  b.vx += (dx / d) * (want - toward);
+  b.vz += (dz / d) * (want - toward);
 }
 
 function spawn(id: number, mob: number, rank: number, x: number, y: number, z: number, yaw: number): Remote {
@@ -667,7 +703,8 @@ function onEvent(e: Ev) {
       const el = Math.floor(a[1] / SLOTS);
       const yaw = r.heading;
       if (a[1] !== 99) {
-        r.wick?.cast(moveAt(a[1]).pose, yaw);
+        const mv = moveAt(a[1]);
+        r.wick?.cast(mv.pose, yaw, mv.channel ?? (mv.kind === 'counter' ? mv.ttl : undefined));
         castSound(el, a[1] % SLOTS ? 1 : 0, distTo(r.p.x, r.p.z));
       }
       fx.cast(a[1], r.p.x, r.p.y, r.p.z, yaw);
@@ -679,8 +716,20 @@ function onEvent(e: Ev) {
       return fx.endShot(a[0], a[1], a[2], a[3], a[4] === 1);
     case 'z':
       if (a[2] === MOB_SLAM) sfx('slam', distTo(a[3], a[5]));
-      else if (moveAt(a[2]).delay) setTimeout(() => sfx('thunder', distTo(a[3], a[5])), a[9] * 1000);
-      return fx.zone(a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10]);
+      else if (a[2] === MOB_LOB) setTimeout(() => sfx('slam', distTo(a[3], a[5]) + 10), a[9] * 1000);
+      else if (a[2] < MOB_SPIT && moveAt(a[2]).kind === 'zone' && moveAt(a[2]).delay) setTimeout(() => sfx('thunder', distTo(a[3], a[5])), a[9] * 1000);
+      return fx.zone(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10]);
+    case 'n':
+      return fx.beam(a[0], a[1], a[2], a[3], a[4], a[5]);
+    case 't':
+      if (a[2] === myId && a[3] < MOB_SPIT && moveAt(a[3]).leash) leash = { id: a[0], from: a[1], r: moveAt(a[3]).leash!, until: nowS() + a[4] };
+      return fx.tether(a[0], a[1], a[2], a[3], a[4]);
+    case 'u':
+      if (leash?.id === a[0]) leash = null;
+      return fx.end(a[0]);
+    case 'p':
+      sfx(a[0] >= MOB_SPIT || moveAt(a[0]).kind !== 'recall' ? 'slam' : 'thunder', distTo(a[1], a[3]) + 8);
+      return fx.pop(a[0], a[1], a[2], a[3], a[4]);
     case 'w':
       sfx('slam', distTo(a[1], a[2]) + 12);
       return fx.wall(a[1], a[2], a[3], a[4]);
@@ -707,7 +756,7 @@ function onEvent(e: Ev) {
       const p = posOf(a[0]);
       if (!p) return;
       fx.heal(p.x, p.y, p.z);
-      if (a[0] === myId) {
+      if (a[0] === myId && a[1] > 0) {
         p.y += 2.1;
         float(`+${Math.round(a[1])}`, p, 'heal');
         sfx('heal');
@@ -720,14 +769,14 @@ function onEvent(e: Ev) {
       const p = posOf(a[0]);
       const r = remotes.get(a[0]);
       if (!p) return;
-      fx.death(p.x, p.y, p.z, r ? r.el : myEl, r?.mob === NIGHTMAW ? 3 : 1);
+      fx.death(p.x, p.y, p.z, r ? r.el : myEl, r && r.mob >= 0 && MOBS[r.mob].boss ? 3 : 1);
       if (a[1] === myId && r && r.mob >= 0) sfx('hit');
       return;
     }
     case 'r': {
       const p = posOf(a[0]);
       if (!p) return;
-      const pair = [[0, 0], [VOLT, TIDE], [EMBER, TIDE], [GALE, EMBER], [STONE, TIDE], [TIDE, EMBER]][a[1]];
+      const pair = [[0, 0], [VOLT, TIDE], [EMBER, TIDE], [GALE, EMBER], [STONE, TIDE], [TIDE, EMBER], [EMBER, EMBER]][a[1]];
       fx.reaction(p.x, p.y + 1, p.z, pair[0], pair[1]);
       p.y += heightOf(a[0]) + 0.7;
       float(REACTIONS[a[1]], p, 'rx', new THREE.Color(ELEMENTS[pair[0]].color).getStyle());
@@ -736,11 +785,12 @@ function onEvent(e: Ev) {
     case 'a': {
       const r = remotes.get(a[0]);
       r?.cr?.begin(a[1]);
-      if (r && (a[1] === ACT_SLAM || a[1] === ACT_NOVA)) sfx('growl', distTo(r.p.x, r.p.z));
+      if (r && [ACT_SLAM, ACT_NOVA, ACT_SWEEP, ACT_CALL, ACT_ERUPT].includes(a[1])) sfx('growl', distTo(r.p.x, r.p.z));
+      if (r && (a[1] === ACT_RUSH || a[1] === ACT_DAZE)) sfx('slam', distTo(r.p.x, r.p.z) + 6);
       return;
     }
     case 'b':
-      return fx.blink(a.slice(1, 4), a.slice(4, 7));
+      return fx.blink(a.slice(1, 4), a.slice(4, 7), a[7]);
     case 'o': {
       const p = posOf(a[0]);
       if (p) {
@@ -759,7 +809,8 @@ const aimP = new THREE.Vector3();
 let aimAt: Remote | null = null;
 
 function hostile(r: Remote): boolean {
-  if (r.flags & F_DEAD) return false;
+  // The crosshair must not give away something lying buried.
+  if (r.flags & (F_DEAD | F_HIDE)) return false;
   if (r.mob >= 0) return !duelling;
   if (duelling) return true;
   if (r.flags & F_SAFE || (me && me.b[6] & F_SAFE)) return false;
@@ -792,7 +843,7 @@ function findAim() {
   }
 }
 
-function aimFor(speed: number, gravity: number): { ay: number; ap: number; ad: number } {
+function aimFor(speed: number, gravity: number, pulses = false): { ay: number; ap: number; ad: number } {
   const sx = body.x;
   const sy = body.y + 1.25;
   const sz = body.z;
@@ -802,9 +853,10 @@ function aimFor(speed: number, gravity: number): { ay: number; ap: number; ad: n
   if (aimAt) {
     // Lead a moving target: it is drawn in the past, our command takes time to arrive, and shots take time to fly.
     // A move that lands at once needs none of that: the server judges it against what we were shown, up to a limit.
+    // A beam's pulses are judged as they happen, so the aim has to make up for the delay itself.
     const d = Math.hypot(aimAt.p.x - sx, aimAt.p.z - sz);
     const old = (playout.delay + (Number.isNaN(rtt) ? 0 : rtt) + STEP * 500) / 1000;
-    const lead = Math.min(0.6, speed ? d / speed + old : Math.max(0, old - REWIND_MAX_MS / 1000)) * 0.85;
+    const lead = Math.min(0.6, speed ? d / speed + old : pulses ? old : Math.max(0, old - REWIND_MAX_MS / 1000)) * 0.85;
     tx = aimAt.p.x + aimAt.v.x * lead;
     tz = aimAt.p.z + aimAt.v.z * lead;
     ty = aimAt.p.y + heightOf(aimAt.id) * 0.55;
@@ -850,21 +902,34 @@ function decide(c: PredCmd, t: number) {
 
   c.cast = 0;
   c.kick = false;
+  c.btn = !busy && !dead && input.jump() ? BTN_JUMP : 0;
   c.ay = input.yaw;
   c.ap = -input.pitch;
   c.ad = 20;
   c.yaw = t > aimUntil && moving ? along : facing;
+  if (!dead && t < chanUntil) {
+    // A held beam follows the crosshair, so every step has to carry a true aim.
+    const aim = aimFor(0, 0, true);
+    c.yaw = c.ay = aim.ay;
+    c.ap = aim.ap;
+    c.ad = aim.ad;
+    c.btn |= BTN_AIM;
+  }
   if (!busy && !dead && me && !(me.lk && duelling)) {
-    if (input.wants(CAST_ULT) && me.gl >= 100) c.cast = CAST_ULT;
-    else if (input.wants(CAST_DODGE) && ready('dodge', t) && focus >= DODGE.cost && !me.lk && !body.swim) {
+    // While holding a beam or a brace, a button that was already down must not cut it short. A fresh press still can.
+    const holding = t < Math.max(chanUntil, braceUntil);
+    if (input.asked(CAST_ULT) && me.gl >= 100) c.cast = CAST_ULT;
+    else if (input.asked(CAST_DODGE) && ready('dodge', t) && focus >= DODGE.cost && !me.lk && !body.swim) {
       c.cast = CAST_DODGE;
       c.kick = true;
     } else
-      for (let slot = 3; slot >= 0; slot--) {
+      for (let slot = SLOTS - 1; slot >= 0; slot--) {
         const mv = MOVES[myEl][slot];
-        if (!input.wants(slot) || !ready(CD_KEYS[myEl][slot], t) || focus < mv.cost) continue;
-        c.cast = slot + 1;
-        const aim = aimFor(mv.kind === 'shot' ? mv.speed! : 0, mv.gravity ?? 0);
+        if (!(holding ? input.tapped(slot) : input.wants(slot)) || (ui.prog?.lvl ?? 1) < SLOT_LEVELS[slot] || !ready(CD_KEYS[myEl][slot], t)) continue;
+        // The trip back along a recall was paid for on the way out.
+        if (focus < mv.cost && !(mv.kind === 'recall' && t < sparkUntil)) continue;
+        c.cast = castOf(slot);
+        const aim = aimFor(flies(mv) ? mv.speed! : 0, mv.gravity ?? 0, mv.kind === 'beam');
         c.ay = (mv.kind === 'dash' && !aimAt) || mv.kind === 'blink' ? along : aim.ay;
         c.ap = aim.ap;
         c.ad = aim.ad;
@@ -875,7 +940,6 @@ function decide(c: PredCmd, t: number) {
   }
   c.mx = mx;
   c.mz = mz;
-  c.btn = !busy && !dead && input.jump() ? BTN_JUMP : 0;
 }
 
 /** A movement step has ended: settle what was asked for, act on it here at once, and send it. */
@@ -885,30 +949,50 @@ function sampleStep(stepAt: number) {
   const c = pred.next();
   decide(c, t);
   const moving = Math.hypot(c.mx, c.mz) > 0.1;
-  if (c.cast === CAST_ULT) input.done(CAST_ULT);
+  if (isDead()) chanUntil = braceUntil = sparkUntil = 0;
+  if (t < chanUntil) {
+    aimUntil = t + 0.1;
+    myWick.aim(c.ay);
+  }
+  if (c.cast === CAST_ULT) input.took(CAST_ULT);
   else if (c.cast === CAST_DODGE) {
-    input.done(CAST_DODGE);
+    input.took(CAST_DODGE);
     cds.set('dodge', { end: t + DODGE.cd, seq: seq + 1 });
     focus -= DODGE.cost;
+    chanUntil = braceUntil = drag.until = 0;
     fx.cast(99, body.x, body.y, body.z, moving ? Math.atan2(c.mx, c.mz) : facing);
     sfx('jump');
-    ui.castPulse(4);
+    ui.castPulse(SLOTS);
   } else if (c.cast) {
-    const slot = c.cast - 1;
+    const slot = slotOf(c.cast);
     const mv = MOVES[myEl][slot];
+    const back = mv.kind === 'recall' && t < sparkUntil;
     input.done(slot);
-    cds.set(CD_KEYS[myEl][slot], { end: t + mv.cd * (me!.og > 0 ? OVERGLOW.cdMul : 1), seq: seq + 1 });
-    focus -= mv.cost;
-    focusSeq = seq + 1;
+    let cd = mv.cd * (me!.og > 0 ? OVERGLOW.cdMul : 1);
+    if (mv.kind === 'recall') {
+      if (!back) cd = RECALL_LOCK;
+      sparkUntil = back ? 0 : t + mv.ttl!;
+    }
+    cds.set(CD_KEYS[myEl][slot], { end: t + cd, seq: seq + 1 });
+    if (!back) {
+      focus -= mv.cost;
+      focusSeq = seq + 1;
+    }
+    chanUntil = mv.kind === 'beam' ? t + mv.channel! : 0;
+    braceUntil = mv.kind === 'counter' ? t + mv.ttl! : 0;
+    const held = Math.max(chanUntil, braceUntil) - t;
+    drag = { until: t + Math.max(0, held), seq: seq + 1, by: mv.kind === 'beam' ? CHANNEL_SPEED : BRACE_SPEED };
     aimUntil = t + 0.42;
-    myWick.cast(mv.pose, c.ay);
+    myWick.cast(mv.pose, c.ay, held > 0 ? held : undefined);
     fx.cast(moveIndex(myEl, slot), myPos.x, myPos.y, myPos.z, c.ay);
+    // Draw our own beam at once; the server's pulses take over where it points.
+    if (mv.kind === 'beam') fx.beam(myId, moveIndex(myEl, slot), body.x + Math.sin(c.ay) * Math.cos(c.ap) * mv.range!, body.y + 1.25 + Math.sin(c.ap) * mv.range!, body.z + Math.cos(c.ay) * Math.cos(c.ap) * mv.range!, 0.5);
     castSound(myEl, slot ? 1 : 0);
     ui.castPulse(slot);
   }
   facing = c.yaw;
 
-  // Standing still costs nothing: stop sending until something changes.
+  // Standing still costs nothing: stop sending until something changes. A held beam is aimed by every step, so it keeps them coming.
   still = resting(c) ? still + 1 : 0;
   if (still > 12) {
     pred.rest();
@@ -920,7 +1004,7 @@ function sampleStep(stepAt: number) {
   Object.assign(c, quantCmd(c));
   const air = !body.ground;
   pred.commit(c, !isDead());
-  if (!air && !body.ground && c.btn) sfx('jump');
+  if (!air && !body.ground && c.btn & BTN_JUMP) sfx('jump');
   outbox.push(c);
   outClock = stepAt;
   outView = playout.rt;
@@ -1071,7 +1155,7 @@ function playFrame(dt: number, now: number) {
   motion.yaw = facing;
   motion.flags = live;
   myWick.update(dt, motion, time);
-  statusFx(live, myPos, dt);
+  statusFx(myId, live, myPos, dt, 1.9);
   if (body.ground && Math.hypot(body.vx, body.vz) > 4) {
     stepDust += dt * Math.hypot(body.vx, body.vz);
     if (stepDust > 2.4) {
@@ -1115,9 +1199,11 @@ function playFrame(dt: number, now: number) {
 }
 let curDist = 6.4;
 
-function statusFx(flags: number, p: THREE.Vector3, dt: number) {
+function statusFx(id: number, flags: number, p: THREE.Vector3, dt: number, height: number) {
   if (flags & F_DEAD) return;
   const often = Math.random() < dt * 30;
+  if (flags & F_MARK) fx.brand(id, p.x, p.y + height, p.z);
+  if (flags & F_BRACE) fx.grit(p.x, p.y, p.z);
   if (flags & F_BURN && often) fx.embers(p.x, p.y, p.z);
   if (flags & F_SOAK && often) fx.drips(p.x, p.y, p.z);
   if (flags & F_OVERGLOW) fx.aura(p.x, p.y, p.z);
@@ -1131,7 +1217,7 @@ function drawRemote(r: Remote, rt: number, dt: number) {
   r.yaw += turnTo(r.yaw, g.yaw) * (1 - Math.exp(-dt * 12));
   const speed = Math.hypot(r.v.x, r.v.z);
   const dist = distTo(r.p.x, r.p.z);
-  statusFx(r.flags, r.p, dt);
+  statusFx(r.id, r.flags, r.p, dt, heightOf(r.id));
   if (r.wick) {
     r.wick.root.position.copy(r.p);
     motion.vx = r.v.x;
@@ -1152,7 +1238,8 @@ function drawRemote(r: Remote, rt: number, dt: number) {
     r.cr!.update(dt, speed, r.flags, time);
     r.plate.set(r.mob === DUMMY ? '' : def.name, '', 0xffffff, r.hp, '#ff5fa2', r.hp < 100);
     r.plate.sprite.position.set(r.p.x, r.p.y + def.height + 0.7, r.p.z);
-    r.plate.sprite.visible = dist < 40 && r.hp < 100 && r.mob !== NIGHTMAW;
+    // Bosses have the bar at the top of the screen, and a name over something buried would give it away.
+    r.plate.sprite.visible = dist < 40 && r.hp < 100 && !def.boss && !(r.flags & F_HIDE);
   }
   // Keep names readable at range.
   const s = clamp(dist / 14, 0.85, 2.6);
@@ -1161,18 +1248,21 @@ function drawRemote(r: Remote, rt: number, dt: number) {
 
 let promptIn = 0;
 let promptText: string | null = null;
-const cdPairs: [number, number][] = [[0, 0], [0, 0], [0, 0], [0, 0], [0, 0]];
+/** [left, full] for each move slot, then the dodge */
+const cdPairs = Array.from({ length: SLOTS + 1 }, (): [number, number] => [0, 0]);
 function hud(dt: number) {
   if (!me) return;
   hurtK = Math.max(0, hurtK - dt * 1.6);
   ui.hurt(Math.max(hurtK, me.hp > 0 && me.hp / me.mh < 0.3 ? 0.3 + Math.sin(time * 5) * 0.1 : 0));
   const t = nowS();
   const og = me.og > 0 ? OVERGLOW.cdMul : 1;
-  for (let i = 0; i < 5; i++) {
-    cdPairs[i][0] = Math.max(0, (cds.get(i < 4 ? CD_KEYS[myEl][i] : 'dodge')?.end ?? 0) - t);
-    cdPairs[i][1] = i < 4 ? MOVES[myEl][i].cd * og : DODGE.cd;
+  for (let i = 0; i < SLOTS; i++) {
+    cdPairs[i][0] = Math.max(0, (cds.get(CD_KEYS[myEl][i])?.end ?? 0) - t);
+    cdPairs[i][1] = MOVES[myEl][i].cd * og;
   }
-  ui.vitals(me, focus, myEl, cdPairs);
+  cdPairs[SLOTS][0] = Math.max(0, (cds.get('dodge')?.end ?? 0) - t);
+  cdPairs[SLOTS][1] = DODGE.cd;
+  ui.vitals(me, focus, myEl, cdPairs, t < sparkUntil ? MOVES[myEl].findIndex((m) => m.kind === 'recall') : -1);
   if (deadBy !== null) ui.down(deadBy, deadUntil - t);
   if (boss) {
     const d = distTo(boss.x, boss.z);
@@ -1277,5 +1367,22 @@ if (import.meta.env.DEV)
         input.yaw = yaw;
         input.pitch = pitch;
       },
+      /** Tap a move slot (0 to 5), as a key press would. */
+      tap(slot: number) {
+        input.press(slot);
+        setTimeout(() => input.unpress(slot), 60);
+      },
+      fx,
+      /** The practice world's own simulation, once one has started: spawn creatures, set levels, poke at state. */
+      sim: null as unknown,
     },
+  });
+// Dev only: catch the practice simulation as it first ticks, so it can be driven from the console.
+if (import.meta.env.DEV)
+  void import('../../server/sim.ts').then(({ Sim }) => {
+    const tick = Sim.prototype.tick;
+    Sim.prototype.tick = function (dt: number) {
+      (window as unknown as { __ww: { sim: unknown } }).__ww.sim = this;
+      return tick.call(this, dt);
+    };
   });

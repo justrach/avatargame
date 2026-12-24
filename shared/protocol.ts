@@ -1,6 +1,6 @@
-import type { Cmd } from './physics.ts';
+import { BTN_AIM, type Cmd } from './physics.ts';
 
-export const PROTOCOL = 2;
+export const PROTOCOL = 3;
 export const VIEW_RADIUS = 150;
 export const DAY_SECONDS = 720;
 export const MAX_PLAYERS = 60;
@@ -29,7 +29,7 @@ export function unpackCmd(w: unknown): Cmd | null {
   const [seq, mx, mz, yaw, btn, cast, ay, ap, ad] = w as WireCmd;
   if (Math.abs(mx) > 127 || Math.abs(mz) > 127 || Math.abs(yaw) > 1e5 || Math.abs(ay) > 1e5) return null;
   return {
-    seq: seq | 0, mx: mx / 127, mz: mz / 127, yaw: yaw / 1000, btn: btn & 255, cast: cast & 7,
+    seq: seq | 0, mx: mx / 127, mz: mz / 127, yaw: yaw / 1000, btn: btn & 255, cast: cast & 15,
     ay: ay / 1000, ap: Math.max(-1.5, Math.min(1.5, ap / 1000)), ad: Math.max(0, Math.min(200, ad / 10)),
   };
 }
@@ -47,6 +47,12 @@ export const F_OVERGLOW = 256;
 export const F_SAFE = 512;
 export const F_ROOT = 1024;
 export const F_SLOW = 2048;
+export const F_MARK = 4096; // branded
+export const F_HIDE = 8192; // a creature lying buried
+export const F_BRACE = 16384; // braced for a counter
+
+/** Where a slot's cooldown sits in MeState.cd. */
+export const cdAt = (slot: number) => (slot < 4 ? slot : slot + 1);
 
 export interface MeState {
   /** last processed command */
@@ -60,8 +66,8 @@ export interface MeState {
   gl: number;
   sp: number;
   lk: number;
-  /** remaining cooldowns: four slots of the current element, then dodge */
-  cd: [number, number, number, number, number];
+  /** remaining cooldowns: the first four slots of the current element, the dodge, then the fifth and sixth slots */
+  cd: [number, number, number, number, number, number, number];
   /** seconds of Overglow left */
   og: number;
 }
@@ -135,8 +141,12 @@ export interface BeaconView {
 // k  death         [k, victim, killer]
 // r  reaction      [r, target, reaction]
 // a  creature act  [a, mob, code]
-// b  blink         [b, unit, x, y, z, x, y, z]
+// b  blink         [b, unit, x, y, z, x, y, z, element?]
 // o  overglow      [o, player]
+// n  beam          [n, unit, move, x, y, z, ttl]        where it ends this pulse
+// t  tether        [t, id, from, to, move, ttl]
+// p  pop           [p, move, x, y, z, radius]           a move's second strike going off
+// u  ended early   [u, id]                              a zone, trap or tether
 export type Ev = [string, ...number[]];
 
 // Everything below travels as JSON text. Snapshots and movement commands are
@@ -345,9 +355,10 @@ const qDist = (m: number) => Math.round(Math.max(0, Math.min(200, m)) * 10);
 export function quantCmd(c: Cmd): Cmd {
   const yaw = qAngle(c.yaw) / 1e4;
   const cast = c.cast & 255;
+  const aims = cast || c.btn & BTN_AIM;
   return {
     seq: c.seq, mx: qUnit(c.mx) / 127, mz: qUnit(c.mz) / 127, yaw, btn: c.btn & 127, cast,
-    ay: cast ? qAngle(c.ay) / 1e4 : yaw, ap: cast ? qPitch(c.ap) / 1e4 : 0, ad: cast ? qDist(c.ad) / 10 : 0,
+    ay: aims ? qAngle(c.ay) / 1e4 : yaw, ap: aims ? qPitch(c.ap) / 1e4 : 0, ad: aims ? qDist(c.ad) / 10 : 0,
   };
 }
 
@@ -361,12 +372,13 @@ export function encodeInput(w: Writer, cmds: readonly Cmd[], from: number, to: n
   w.u32(view >>> 0);
   for (let i = from; i < to; i++) {
     const c = cmds[i];
-    w.u8((c.btn & 127) | (c.cast ? 128 : 0));
+    const aims = c.cast || c.btn & BTN_AIM;
+    w.u8((c.btn & 127) | (aims ? 128 : 0));
     w.u8(c.cast & 255);
     w.i8(qUnit(c.mx));
     w.i8(qUnit(c.mz));
     w.i16(qAngle(c.yaw));
-    if (c.cast) {
+    if (aims) {
       w.i16(qAngle(c.ay));
       w.i16(qPitch(c.ap));
       w.u16(qDist(c.ad));
@@ -433,7 +445,7 @@ export function decodeInput(data: Uint8Array): InputFrame | null {
 //     8     u16  b[6]   flags
 //     16    u16  hp
 //     32    u8   fo
-//     64    u8 mask of cooldowns, then u16 seconds*100 for each bit set (cd[0..4])
+//     64    u8 mask of cooldowns, then u16 seconds*100 for each bit set (cd[0..6])
 //     128   u16  mh, u16 sh
 //     256   u8   gl
 //     512   u16  sp*1000, u8 lk
@@ -511,8 +523,10 @@ export function writeRow(w: Writer, c: Pub, old: Pub | null): boolean {
   return true;
 }
 
-export const newMe = (): MeState => ({ a: 0, b: [0, 0, 0, 0, 0, 0, 0], hp: 0, mh: 0, sh: 0, fo: 0, gl: 0, sp: 0, lk: 0, cd: [0, 0, 0, 0, 0], og: 0 });
+export const newMe = (): MeState => ({ a: 0, b: [0, 0, 0, 0, 0, 0, 0], hp: 0, mh: 0, sh: 0, fo: 0, gl: 0, sp: 0, lk: 0, cd: [0, 0, 0, 0, 0, 0, 0], og: 0 });
 
+/** How many cooldowns MeState.cd holds. The mask is one byte, so there is room for one more. */
+const CDS = 7;
 const M_ACK = 1;
 const M_POS = 2;
 const M_VEL = 4;
@@ -533,7 +547,7 @@ export function writeMe(w: Writer, me: MeState, base: MeState) {
   const o = base.b;
   const f = Math.fround;
   let cds = 0;
-  for (let i = 0; i < 5; i++) if (u16(me.cd[i] * 100) !== u16(base.cd[i] * 100)) cds |= 1 << i;
+  for (let i = 0; i < CDS; i++) if (u16(me.cd[i] * 100) !== u16(base.cd[i] * 100)) cds |= 1 << i;
   const mask = (me.a !== base.a ? M_ACK : 0)
     | (f(b[0]) !== o[0] || f(b[1]) !== o[1] || f(b[2]) !== o[2] ? M_POS : 0)
     | (f(b[3]) !== o[3] || f(b[4]) !== o[4] || f(b[5]) !== o[5] ? M_VEL : 0)
@@ -552,7 +566,7 @@ export function writeMe(w: Writer, me: MeState, base: MeState) {
   if (mask & M_FOCUS) w.u8((base.fo = u8(me.fo)));
   if (mask & M_CDS) {
     w.u8(cds);
-    for (let i = 0; i < 5; i++) if (cds & (1 << i)) {
+    for (let i = 0; i < CDS; i++) if (cds & (1 << i)) {
       const v = u16(me.cd[i] * 100);
       w.u16(v);
       base.cd[i] = v / 100;
@@ -587,7 +601,7 @@ export function readMe(r: Reader, me: MeState) {
   if (mask & M_FOCUS) me.fo = r.u8();
   if (mask & M_CDS) {
     const cds = r.u8();
-    for (let i = 0; i < 5; i++) if (cds & (1 << i)) me.cd[i] = r.u16() / 100;
+    for (let i = 0; i < CDS; i++) if (cds & (1 << i)) me.cd[i] = r.u16() / 100;
   }
   if (mask & M_MAX) {
     me.mh = r.u16();

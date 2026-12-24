@@ -166,7 +166,7 @@ export class Netcode {
   }
 
   /** The body was put somewhere else outright: there is no path to draw between the two places. */
-  jumped(p: Player) {
+  jumped(p: Player | Mob) {
     const tr = this.trace(p.id);
     tr.raw.clear();
     tr.shown.clear();

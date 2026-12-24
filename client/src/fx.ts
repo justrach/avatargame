@@ -1,9 +1,14 @@
 import * as THREE from 'three';
-import { EMBER, GALE, MOB_NOVA, MOB_SLAM, MOB_SPIT, moveAt, SLOTS, STONE, TIDE, VOLT, ELEMENTS } from '../../shared/moves.ts';
+import { SWEEP_ARC } from '../../shared/mobs.ts';
+import {
+  EMBER, GALE, MOB_CHARGE, MOB_DRAIN, MOB_ERUPT, MOB_LOB, MOB_MEND, MOB_NOVA, MOB_SLAM, MOB_SPIT, MOB_SWEEP, moveAt, SLOTS, STONE, TIDE, VOLT, ELEMENTS,
+} from '../../shared/moves.ts';
 import type { WorldGen } from '../../shared/world.ts';
 import { box, build, cone, cyl, dode, ico } from './geo.ts';
 
 const V = THREE.Vector3;
+const at = new V();
+const UP = new V(0, 1, 0);
 const rnd = (a = 1) => (Math.random() - 0.5) * 2 * a;
 
 interface Burst {
@@ -131,9 +136,38 @@ interface Bullet {
   ttl: number;
   wave: boolean;
   trail: number;
+  /** steady acceleration, for blades that turn and come home */
+  a: THREE.Vector3 | null;
+}
+
+/** Something standing in the world for a while: a trap, a jar, a warning painted on the ground. */
+interface Prop {
+  o: THREE.Object3D;
+  t: number;
+  life: number;
+  fn: (t: number, dt: number) => void;
+}
+
+interface BeamFx {
+  o: THREE.Group;
+  core: THREE.Mesh;
+  halo: THREE.Mesh;
+  end: THREE.Vector3;
+  to: THREE.Vector3;
+  life: number;
+}
+
+interface TetherFx {
+  id: number;
+  from: number;
+  to: number;
+  move: number;
+  life: number;
+  o: THREE.Mesh;
 }
 
 interface ZoneFx {
+  id: number;
   move: number;
   owner: number;
   p: THREE.Vector3;
@@ -172,9 +206,25 @@ const waveGeo = (() => {
   return g;
 })();
 const boltGeo = cyl(1, 1, 1, 4).rotateX(Math.PI / 2);
+const beamGeo = cyl(1, 1, 1, 6).rotateX(Math.PI / 2);
+const brandGeo = new THREE.TorusGeometry(0.3, 0.06, 4, 8);
+// What hangs over a branded head: a ring standing on edge with a coal in it, big enough to read across a fight.
+const sigilGeo = build([{ g: new THREE.TorusGeometry(0.4, 0.07, 4, 6), c: 0xffffff }, { g: ico(0.14, 0), c: 0xffffff }], 3);
+const sigilMat = bright(0xff8a30, 2.4);
+const shardGeo = build([{ g: cone(0.5, 2.6, 5), c: 0xbfe9ff, r: [Math.PI, 0, 0], j: 0.12 }], 8);
+const jarGeo = build([
+  { g: cyl(0.34, 0.42, 0.14, 6), c: 0x2a2233, p: [0, 0.07, 0] },
+  { g: cyl(0.2, 0.3, 0.16, 6), c: 0x2a2233, p: [0, 1.18, 0] },
+  { g: cyl(0.06, 0.06, 0.5, 4), c: 0xf2b33d, p: [0, 1.5, 0] },
+  ...[0, 1, 2, 3].map((i) => ({ g: cyl(0.025, 0.025, 1, 4), c: 0x2a2233, p: [Math.sin(i * 1.57) * 0.36, 0.62, Math.cos(i * 1.57) * 0.36] as [number, number, number] })),
+], 12);
+const jarGlassGeo = cyl(0.3, 0.36, 0.96, 6);
+const GLOAM = 0xff5fa2;
+const warn = (opacity: number) => new THREE.MeshBasicMaterial({ color: GLOAM, transparent: true, opacity, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -4 });
 
+/** Looks up where a unit is standing. Returns its height, or 0 when it is not on screen. */
 export interface Anchor {
-  (id: number, out: THREE.Vector3): boolean;
+  (id: number, out: THREE.Vector3): number;
 }
 
 export class Fx {
@@ -186,6 +236,10 @@ export class Fx {
   private timed: Timed[] = [];
   private bullets = new Map<number, Bullet>();
   private zones: ZoneFx[] = [];
+  private props = new Map<number, Prop>();
+  private beams = new Map<number, BeamFx>();
+  private tethers: TetherFx[] = [];
+  private marks = new Map<number, { o: THREE.Mesh; seen: number }>();
   private lights: { l: THREE.PointLight; t: number; life: number; k: number }[] = [];
   private bolts: THREE.InstancedMesh;
   private boltLife = new Float32Array(400);
@@ -307,6 +361,28 @@ export class Fx {
     else if (mv.kind === 'shield') {
       this.burst(STONE, x, y + 0.2, z, 2);
       this.ringBurst(x, y, z, 2, e.color);
+    } else if (mv.kind === 'mark') {
+      this.glow.emit({ n: 8, x: x + fx * 0.7, y: y + 1.25, z: z + fz * 0.7, speed: 4, life: 0.25, size: 0.28, color: e.pale, to: e.deep, drag: 4 });
+    } else if (mv.kind === 'beam') this.light(x + fx * 2, y + 1.4, z + fz * 2, 0xffe2a0, 30, mv.channel!);
+    else if (mv.kind === 'tether') this.burst(el, x + fx * 0.8, y + 1.2, z + fz * 0.8, 1.4);
+    else if (mv.kind === 'rally') {
+      // Still water spreading out from the caster, and mist lifting off everything it reaches.
+      this.ringBurst(x, y, z, mv.radius!, e.pale, 0.7, 0.05);
+      this.ringBurst(x, y, z, mv.radius! * 0.7, e.color, 0.9, 0.05);
+      for (let i = 0; i < 26; i++) {
+        const a = Math.random() * 6.28;
+        const d = Math.sqrt(Math.random()) * mv.radius!;
+        this.glow.emit({ n: 1, x: x + Math.sin(a) * d, y: y + 0.2, z: z + Math.cos(a) * d, up: 4, life: 1, size: 0.22, color: 0xd8fbff, to: 0x2f9fd0, gravity: -2 });
+      }
+      this.light(x, y + 2, z, e.color, 70, 0.6);
+    } else if (mv.kind === 'trap' || mv.kind === 'sentry') this.burst(mv.kind === 'trap' ? STONE : VOLT, x + (mv.kind === 'sentry' ? fx * mv.range! : 0), y + 0.3, z + (mv.kind === 'sentry' ? fz * mv.range! : 0), 1.5);
+    else if (mv.kind === 'counter') {
+      this.ringBurst(x, y, z, 1.5, e.pale, 0.3, 0.7);
+      this.dust.emit({ n: 8, x, y: y + 0.2, z, spread: 0.7, speed: 1.5, up: 1.5, life: 0.5, size: 0.3, color: 0xd9c39a, to: 0x9a805c, drag: 3 });
+    } else if (mv.kind === 'swap') this.burst(GALE, x, y + 1, z, 2);
+    else if (mv.kind === 'recall') {
+      this.burst(VOLT, x, y + 0.6, z, 1.5);
+      this.ringBurst(x, y, z, 1.2, e.color, 0.3);
     }
   }
 
@@ -330,6 +406,8 @@ export class Fx {
     let g = 0;
     let ttl = 3;
     let wave = false;
+    let spin: THREE.Group | null = null;
+    let turn: THREE.Vector3 | null = null;
     if (move === MOB_SPIT || move === MOB_NOVA) {
       g = move === MOB_SPIT ? 9 : 0;
       o.add(new THREE.Mesh(ico(move === MOB_SPIT ? 0.3 : 0.42, 0), bright(0xff5fa2, 1.6)));
@@ -343,6 +421,20 @@ export class Fx {
         const m = new THREE.Mesh(waveGeo, new THREE.MeshLambertMaterial({ color: 0x4fc4ea, emissive: 0x0f4f7a, flatShading: true, transparent: true, opacity: 0.86, side: THREE.DoubleSide }));
         m.scale.set(mv.radius! * 1.05, 1, 1);
         o.add(m);
+      } else if (mv.kind === 'mark') {
+        // A ring of fire with a coal in it: the brand itself, flying face-on.
+        o.add(new THREE.Mesh(brandGeo, bright(0xffa040, 2.4)), new THREE.Mesh(ico(0.12, 0), bright(0xffe2a0, 2.6)));
+      } else if (mv.turn) {
+        // Two wide blades back to back, spinning flat like a thrown hoop.
+        spin = new THREE.Group();
+        for (const r of [0, Math.PI]) {
+          const m = new THREE.Mesh(bladeGeo, bright(0xc8ffe6, 1.6));
+          m.rotation.y = r;
+          spin.add(m);
+        }
+        spin.scale.setScalar(mv.radius! * 1.7);
+        o.add(spin);
+        turn = new V(vx, vy, vz).multiplyScalar(-1 / mv.turn);
       } else if (!wave) {
         const big = mv.aoe ? 1.9 : 1;
         if (el === EMBER) o.add(new THREE.Mesh(ico(0.24 * big, 0), bright(0xffa040, 2.2)));
@@ -356,7 +448,8 @@ export class Fx {
     }
     o.position.set(x, y, z);
     this.scene.add(o);
-    this.bullets.set(id, { o, move, el, v: new V(vx, vy, vz), g, ttl, wave, trail: 0 });
+    if (spin) o.userData.spin = spin;
+    this.bullets.set(id, { o, move, el, v: new V(vx, vy, vz), g, ttl, wave, trail: 0, a: turn });
   }
 
   endShot(id: number, x: number, y: number, z: number, hit: boolean) {
@@ -379,13 +472,22 @@ export class Fx {
     this.shake = Math.min(1, this.shake + k * Math.max(0, 1 - Math.hypot(x - this.focus.x, z - this.focus.z) / 26));
   }
 
-  zone(owner: number, move: number, x: number, y: number, z: number, vx: number, vz: number, r: number, delay: number, ttl: number) {
+  zone(id: number, owner: number, move: number, x: number, y: number, z: number, vx: number, vz: number, r: number, delay: number, ttl: number) {
     if (move === MOB_SLAM) {
       this.ringBurst(x, y, z, r, 0xff8ac0, 0.5);
       this.burst(STONE, x, y + 0.3, z, 3.5);
       this.shakeAt(x, z, 0.8);
       return;
     }
+    if (move === MOB_CHARGE) return this.warnStrip(id, x, z, vx, vz, r, delay, ttl);
+    if (move === MOB_SWEEP) return this.warnFan(id, x, z, Math.atan2(vx, vz), r, delay, ttl);
+    if (move === MOB_LOB) return this.warnDrop(id, owner, x, y, z, r, delay);
+    if (move === MOB_ERUPT) return this.warnDrop(id, 0, x, y, z, r, delay);
+    if (move >= MOB_SPIT) return;
+    const kind = moveAt(move).kind;
+    if (kind === 'trap') return this.trap(id, x, y, z, r, delay, ttl);
+    if (kind === 'sentry') return this.jar(id, x, y, z, r, ttl);
+    if (kind === 'recall') return this.spark(id, x, y, z, ttl);
     const o = new THREE.Group();
     o.position.set(x, y, z);
     const el = Math.floor(move / SLOTS);
@@ -408,7 +510,259 @@ export class Fx {
       }
     } else disc(c, el === EMBER ? 0.28 : el === TIDE ? 0.4 : 0.16);
     this.scene.add(o);
-    this.zones.push({ move, owner, p: o.position, vx, vz, r, delay, ttl, o, acc: 0 });
+    this.zones.push({ id, move, owner, p: o.position, vx, vz, r, delay, ttl, o, acc: 0 });
+  }
+
+  /** The server cut something short: a trap sprung, a line snapped, a jar replaced. */
+  end(id: number) {
+    const p = this.props.get(id);
+    if (p) {
+      p.o.removeFromParent();
+      this.props.delete(id);
+    }
+    this.zones = this.zones.filter((z) => z.id !== id || (z.o.removeFromParent(), false));
+    this.tethers = this.tethers.filter((t) => t.id !== id || (t.o.removeFromParent(), false));
+  }
+
+  private prop(id: number, o: THREE.Object3D, life: number, fn: Prop['fn']) {
+    this.scene.add(o);
+    this.props.set(id, { o, t: 0, life, fn });
+    fn(0, 0);
+  }
+
+  /** A sheet lying on the ground, following its rises and dips. `at` maps (0..1, 0..1) to a spot on the map. */
+  private patch(nu: number, nv: number, at: (u: number, v: number) => [number, number]) {
+    const pos: number[] = [];
+    const pt = (u: number, v: number) => {
+      const [x, z] = at(u, v);
+      pos.push(x, Math.max(-0.4, this.gen.groundAt(x, z)) + 0.16, z);
+    };
+    // Rows run along u, so drawing only the first part of the buffer fills the shape from its near edge outward.
+    for (let i = 0; i < nu; i++)
+      for (let j = 0; j < nv; j++) {
+        const [u0, u1, v0, v1] = [i / nu, (i + 1) / nu, j / nv, (j + 1) / nv];
+        pt(u0, v0); pt(u1, v0); pt(u1, v1);
+        pt(u0, v0); pt(u1, v1); pt(u0, v1);
+      }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
+    return g;
+  }
+
+  /** A warning that fills up until the attack lands: faint all over, bright where it has filled. */
+  private warning(id: number, g: THREE.BufferGeometry, delay: number, ttl: number, land?: () => void) {
+    const o = new THREE.Group();
+    const base = new THREE.Mesh(g, warn(0.2));
+    const fill = new THREE.Mesh(g.clone(), warn(0.5));
+    base.frustumCulled = fill.frustumCulled = false;
+    o.add(base, fill);
+    const n = g.attributes.position.count;
+    let landed = false;
+    this.prop(id, o, delay + ttl, (t) => {
+      const k = Math.min(1, t / delay);
+      fill.geometry.setDrawRange(0, Math.floor((n / 6) * k) * 6);
+      if (t >= delay) {
+        if (!landed) land?.();
+        landed = true;
+        const out = 1 - Math.min(1, (t - delay) / ttl);
+        (base.material as THREE.MeshBasicMaterial).opacity = 0.2 * out;
+        (fill.material as THREE.MeshBasicMaterial).opacity = 0.5 * out;
+      }
+    });
+  }
+
+  private warnStrip(id: number, x: number, z: number, dx: number, dz: number, half: number, delay: number, ttl: number) {
+    const len = Math.hypot(dx, dz) || 1;
+    const sx = (dz / len) * half;
+    const sz = (-dx / len) * half;
+    this.warning(id, this.patch(12, 1, (u, v) => [x + dx * u + sx * (v * 2 - 1), z + dz * u + sz * (v * 2 - 1)]), delay, ttl);
+  }
+
+  private warnFan(id: number, x: number, z: number, yaw: number, r: number, delay: number, ttl: number) {
+    const g = this.patch(5, 8, (u, v) => {
+      const a = yaw + (v * 2 - 1) * SWEEP_ARC;
+      return [x + Math.sin(a) * r * u, z + Math.cos(a) * r * u];
+    });
+    this.warning(id, g, delay, ttl, () => {
+      this.arcSweep(x, this.gen.groundAt(x, z) + 1.4, z, yaw, r, SWEEP_ARC, 0xff9ad0);
+      this.shakeAt(x, z, 0.5);
+    });
+  }
+
+  /** Where something is about to land or burst: a disc that fills from the middle. With a thrower, the shard is shown on its way over. */
+  private warnDrop(id: number, owner: number, x: number, y: number, z: number, r: number, delay: number) {
+    const o = new THREE.Group();
+    o.position.set(x, y, z);
+    const disc = new THREE.Mesh(discGeo, warn(0.2));
+    disc.scale.setScalar(r);
+    disc.position.y = 0.15;
+    const fill = new THREE.Mesh(discGeo, warn(0.45));
+    fill.position.y = 0.17;
+    const edge = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color: new THREE.Color(GLOAM).multiplyScalar(1.7), transparent: true, depthWrite: false }));
+    edge.scale.setScalar(r);
+    edge.position.y = 0.19;
+    o.add(disc, fill, edge);
+    // Thrown from the creature's back in a high arc, so you can see who sent it as well as where it is going.
+    const from = new V();
+    const h = owner ? this.anchor(owner, from) : 0;
+    const shard = h ? new THREE.Mesh(shardGeo, solid) : null;
+    if (shard) {
+      from.set(from.x - x, from.y + h - y, from.z - z);
+      o.add(shard);
+    }
+    let landed = false;
+    const was = new V();
+    this.prop(id, o, delay + 0.05, (t) => {
+      const k = Math.min(1, t / delay);
+      fill.scale.setScalar(Math.max(0.01, r * k));
+      if (shard) {
+        was.copy(shard.position);
+        shard.position.copy(from).multiplyScalar(1 - k);
+        shard.position.y += 1.3 * k + Math.sin(k * Math.PI) * 9;
+        // Point first, the way it is travelling: up and over, then down.
+        if (was.sub(shard.position).lengthSq() > 1e-6) shard.quaternion.setFromUnitVectors(UP, was.normalize());
+        shard.visible = k < 1;
+      }
+      if (t >= delay && !landed) {
+        landed = true;
+        if (!shard) return;
+        this.ringBurst(x, y, z, r, 0xd8f4ff, 0.4, 0.5);
+        this.dust.emit({ n: 26, x, y: y + 0.4, z, spread: r * 0.5, speed: 7, up: 5, life: 0.7, size: 0.4, color: 0xe8f8ff, to: 0x8fb8d8, gravity: 16 });
+        this.glow.emit({ n: 10, x, y: y + 0.5, z, spread: 0.6, speed: 5, life: 0.5, size: 0.3, color: 0xff9ad0, to: 0x4a1f7a, drag: 3 });
+        this.shakeAt(x, z, 0.45);
+      }
+    });
+  }
+
+  /** A buried snare: stones gather while it arms, then sit in a ring that is easy to miss and fair to spot. */
+  private trap(id: number, x: number, y: number, z: number, r: number, delay: number, ttl: number) {
+    const o = new THREE.Group();
+    o.position.set(x, y, z);
+    const stones: THREE.Mesh[] = [];
+    for (let i = 0; i < 7; i++) {
+      const m = new THREE.Mesh(rockGeo, solid);
+      const a = (i / 7) * Math.PI * 2;
+      m.position.set(Math.sin(a) * r * 0.62, 0.1, Math.cos(a) * r * 0.62);
+      m.rotation.set(i, i * 2, i * 3);
+      m.scale.setScalar(0.75);
+      o.add(m);
+      stones.push(m);
+    }
+    const edge = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color: ELEMENTS[STONE].color, transparent: true, opacity: 0.4, depthWrite: false }));
+    edge.scale.setScalar(r * 0.62);
+    edge.position.y = 0.14;
+    o.add(edge);
+    this.prop(id, o, delay + ttl, (t) => {
+      const k = Math.min(1, t / delay);
+      // Risen while arming, then settled almost flush with the ground.
+      stones.forEach((m) => (m.position.y = -0.5 + 0.6 * Math.sin(k * Math.PI * 0.75) * 1.3));
+      (edge.material as THREE.MeshBasicMaterial).opacity = k < 1 ? 0.75 * k : 0.28 + Math.sin(t * 3) * 0.08;
+    });
+  }
+
+  /** A jar of bottled storm on the ground, with a faint ring showing how far it can reach. */
+  private jar(id: number, x: number, y: number, z: number, r: number, ttl: number) {
+    const o = new THREE.Group();
+    o.position.set(x, y, z);
+    const frame = new THREE.Mesh(jarGeo, solid);
+    frame.castShadow = true;
+    const glass = new THREE.Mesh(jarGlassGeo, new THREE.MeshBasicMaterial({ color: 0x8a66ff, transparent: true, opacity: 0.45, depthWrite: false }));
+    glass.position.y = 0.62;
+    const core = new THREE.Mesh(ico(0.17, 0), bright(0xf0e4ff, 2.6));
+    core.position.y = 0.62;
+    const reach = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color: ELEMENTS[VOLT].color, transparent: true, opacity: 0.16, depthWrite: false }));
+    reach.scale.setScalar(r);
+    reach.position.y = 0.15;
+    o.add(frame, glass, core, reach);
+    this.prop(id, o, ttl, (t) => {
+      const rise = Math.min(1, t / 0.18);
+      const fade = Math.min(1, (ttl - t) / 0.4);
+      o.scale.set(1, Math.max(0.01, rise * fade), 1);
+      core.scale.setScalar(0.8 + Math.sin(t * 17) * 0.25);
+      core.rotation.set(t * 5, t * 7, 0);
+      // The storm inside runs down as the jar empties.
+      glass.scale.y = Math.max(0.05, 1 - t / ttl);
+      glass.position.y = 0.14 + 0.48 * glass.scale.y;
+      if (Math.random() < 0.25) this.bolt(new V(x, y + 0.62, z), new V(x + rnd(0.5), y + 0.3 + Math.random() * 1.2, z + rnd(0.5)), 0.02, 0.09);
+    });
+  }
+
+  /** The spark a recall leaves behind. */
+  private spark(id: number, x: number, y: number, z: number, ttl: number) {
+    const o = new THREE.Group();
+    o.position.set(x, y, z);
+    const core = new THREE.Mesh(ico(0.2, 0), bright(0xf0e4ff, 2.6));
+    const edge = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color: new THREE.Color(ELEMENTS[VOLT].color).multiplyScalar(1.6), transparent: true, opacity: 0.8, depthWrite: false }));
+    edge.position.y = 0.15;
+    o.add(core, edge);
+    this.prop(id, o, ttl, (t) => {
+      core.position.y = 1.1 + Math.sin(t * 4) * 0.12;
+      core.rotation.set(t * 4, t * 6, 0);
+      // The ring tightens as the six seconds run out.
+      edge.scale.setScalar(0.4 + 0.9 * Math.max(0, 1 - t / ttl));
+      if (Math.random() < 0.2) this.bolt(new V(x, y + 1.1, z), new V(x + rnd(0.3), y + 0.1, z + rnd(0.3)), 0.02, 0.1);
+    });
+  }
+
+  /** A move's second strike going off: a trap closing, a counter landing, something bursting out of the ground. */
+  pop(move: number, x: number, y: number, z: number, r: number) {
+    if (move === MOB_SWEEP) return;
+    if (move === MOB_ERUPT) {
+      this.ringBurst(x, y, z, r, 0xff8ac0, 0.45);
+      this.dust.emit({ n: 30, x, y: y + 0.3, z, spread: 1, speed: 7, up: 7, life: 0.8, size: 0.45, color: 0xb59f80, to: 0x5e4a3a, gravity: 16 });
+      this.shakeAt(x, z, 0.6);
+      return;
+    }
+    const kind = moveAt(move).kind;
+    const el = Math.floor(move / SLOTS);
+    if (kind === 'trap' || kind === 'counter') {
+      // Trap: jaws of stone closing from all round. Counter: one spike, straight up under the culprit.
+      const n = kind === 'trap' ? 7 : 1;
+      for (let i = 0; i < n; i++) {
+        const a = (i / n) * Math.PI * 2;
+        const d = kind === 'trap' ? r * 0.5 : 0;
+        const m = new THREE.Mesh(spikeGeo, solid);
+        const big = kind === 'trap' ? 1 : 1.7;
+        m.scale.setScalar(big);
+        m.rotation.set(Math.cos(a) * -0.45 * (n > 1 ? 1 : 0), a, Math.sin(a) * 0.45 * (n > 1 ? 1 : 0));
+        m.castShadow = true;
+        const px = x + Math.sin(a) * d;
+        const pz = z + Math.cos(a) * d;
+        this.add(m, 0.9, (k) => m.position.set(px, y - 2.6 * big + 2.5 * big * Math.min(1, k * 8) - Math.max(0, k - 0.6) * 7, pz));
+      }
+      this.burst(STONE, x, y + 0.4, z, 4);
+      this.ringBurst(x, y, z, r, ELEMENTS[STONE].color, 0.45);
+      this.shakeAt(x, z, 0.5);
+      return;
+    }
+    this.burst(el, x, y + 0.8, z, 4);
+    this.ringBurst(x, y, z, r, ELEMENTS[el].color, 0.4);
+    this.light(x, y + 1.5, z, ELEMENTS[el].color, 120, 0.3);
+  }
+
+  /** One pulse of a held beam. The first call makes it; later ones move where it ends. */
+  beam(unit: number, move: number, x: number, y: number, z: number, ttl: number) {
+    let b = this.beams.get(unit);
+    if (!b) {
+      const o = new THREE.Group();
+      const core = new THREE.Mesh(beamGeo, bright(0xfff3d0, 2.4));
+      const halo = new THREE.Mesh(beamGeo, new THREE.MeshBasicMaterial({ color: ELEMENTS[Math.floor(move / SLOTS)].color, transparent: true, opacity: 0.4, depthWrite: false, blending: THREE.AdditiveBlending }));
+      o.add(halo, core);
+      this.scene.add(o);
+      b = { o, core, halo, end: new V(x, y, z), to: new V(x, y, z), life: ttl };
+      this.beams.set(unit, b);
+    }
+    b.to.set(x, y, z);
+    b.life = ttl;
+  }
+
+  tether(id: number, from: number, to: number, move: number, ttl: number) {
+    const mob = move >= MOB_SPIT;
+    const color = mob ? GLOAM : ELEMENTS[Math.floor(move / SLOTS)].color;
+    const o = new THREE.Mesh(boltGeo, new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(1.5), transparent: true, opacity: 0.85, depthWrite: false }));
+    o.frustumCulled = false;
+    this.scene.add(o);
+    this.tethers.push({ id, from, to, move, life: ttl, o });
   }
 
   wall(x: number, z: number, yaw: number, ttl: number) {
@@ -470,10 +824,34 @@ export class Fx {
     this.light(pts[3], pts[4], pts[5], 0xb08cff, 30, 0.18);
   }
 
-  blink(a: number[], b: number[]) {
-    this.bolt(new V(a[0], a[1] + 1, a[2]), new V(b[0], b[1] + 1, b[2]), 0.09, 0.28);
-    this.burst(VOLT, a[0], a[1] + 1, a[2], 2);
-    this.burst(VOLT, b[0], b[1] + 1, b[2], 2);
+  blink(a: number[], b: number[], el = VOLT) {
+    if (el === GALE) {
+      // Not a bolt but a draught: a streak of leaves and air along the way they went.
+      for (let i = 0; i <= 14; i++) {
+        const k = i / 14;
+        this.dust.emit({ n: 2, x: a[0] + (b[0] - a[0]) * k, y: a[1] + (b[1] - a[1]) * k + 1 + Math.sin(k * Math.PI) * 1.4, z: a[2] + (b[2] - a[2]) * k, spread: 0.3, speed: 1.5, life: 0.5 + k * 0.2, size: 0.3, color: 0xf2fff8, to: 0x7fe3b4, drag: 2 });
+      }
+      this.ringBurst(a[0], a[1], a[2], 1.6, 0xd6fff0, 0.35);
+      this.ringBurst(b[0], b[1], b[2], 1.6, 0xd6fff0, 0.35);
+    } else this.bolt(new V(a[0], a[1] + 1, a[2]), new V(b[0], b[1] + 1, b[2]), 0.09, 0.28);
+    this.burst(el, a[0], a[1] + 1, a[2], 2);
+    this.burst(el, b[0], b[1] + 1, b[2], 2);
+  }
+
+  /** The sigil turning over a branded head. Called every frame it lasts; it goes out when the calls stop. */
+  brand(id: number, x: number, y: number, z: number) {
+    const now = performance.now() / 1000;
+    let m = this.marks.get(id);
+    if (!m) {
+      m = { o: new THREE.Mesh(sigilGeo, sigilMat), seen: 0 };
+      this.scene.add(m.o);
+      this.marks.set(id, m);
+    }
+    m.seen = now;
+    // Clear of the name and health bar, which sit just over the head.
+    m.o.position.set(x, y + 1.35 + Math.sin(now * 4) * 0.07, z);
+    m.o.rotation.y = now * 2.6;
+    if (Math.random() < 0.25) this.glow.emit({ n: 1, x, y: y + 1.3, z, spread: 0.35, life: 0.5, size: 0.2, color: 0xffe2a0, to: 0xff4a10, gravity: 3 });
   }
 
   heal(x: number, y: number, z: number) {
@@ -507,6 +885,11 @@ export class Fx {
     this.glow.emit({ n: 1, x: x + Math.sin(a) * 0.8, y: y + Math.random() * 1.8, z: z + Math.cos(a) * 0.8, up: 3, life: 0.7, size: 0.26, color: e.pale, to: e.color, gravity: -3 });
   }
 
+  /** Grit lifting off the ground round someone braced for a hit. */
+  grit(x: number, y: number, z: number) {
+    const a = Math.random() * 6.28;
+    this.dust.emit({ n: 1, x: x + Math.sin(a) * 0.9, y: y + 0.1, z: z + Math.cos(a) * 0.9, up: 2.6, life: 0.45, size: 0.22, color: 0xe8d2a0, to: 0x9a805c, gravity: -1 });
+  }
   embers(x: number, y: number, z: number) {
     this.glow.emit({ n: 1, x, y: y + 0.9, z, spread: 0.45, up: 2, life: 0.5, size: 0.3, color: 0xffb050, to: 0xc02a10, gravity: -3 });
   }
@@ -536,12 +919,17 @@ export class Fx {
     for (const [id, b] of this.bullets) {
       b.ttl -= dt;
       b.v.y -= b.g * dt;
+      if (b.a) b.v.addScaledVector(b.a, dt);
       b.o.position.addScaledVector(b.v, dt);
       if (b.wave) b.o.position.y = Math.max(-0.4, this.gen.groundAt(b.o.position.x, b.o.position.z));
       const p = b.o.position;
-      b.o.rotation.y = Math.atan2(b.v.x, b.v.z);
-      if (b.el === STONE || b.el === EMBER) b.o.rotation.x += dt * 9;
-      if (b.el === GALE) b.o.rotation.z += dt * 14;
+      const spin = b.o.userData.spin as THREE.Group | undefined;
+      if (spin) spin.rotation.y += dt * 26;
+      else {
+        b.o.rotation.y = Math.atan2(b.v.x, b.v.z);
+        if (b.el === STONE || b.el === EMBER) b.o.rotation.x += dt * 9;
+        if (b.el === GALE) b.o.rotation.z += dt * 14;
+      }
       if (this.near(p, focus) < 90) {
         b.trail += dt;
         while (b.trail > 0.016) {
@@ -623,6 +1011,74 @@ export class Fx {
         const r = 0.6 + h * 0.5;
         this.dust.emit({ n: 2, x: z.p.x + Math.sin(a) * r, y: z.p.y + h, z: z.p.z + Math.cos(a) * r, vx: Math.cos(a) * 9, vz: -Math.sin(a) * 9, up: 2, life: 0.4, size: 0.3, color: 0xf2fff8, to: 0x9fd8c0 });
       }
+      return true;
+    });
+
+    for (const [id, m] of this.marks)
+      if (now - m.seen > 0.15) {
+        m.o.removeFromParent();
+        this.marks.delete(id);
+      }
+
+    for (const [id, p] of this.props) {
+      p.t += dt;
+      p.fn(p.t, dt);
+      if (p.t >= p.life) {
+        p.o.removeFromParent();
+        this.props.delete(id);
+      }
+    }
+
+    const from = new V();
+    const to = new V();
+    for (const [unit, b] of this.beams) {
+      b.life -= dt;
+      const h = this.anchor(unit, from);
+      if (b.life <= 0 || !h) {
+        b.o.removeFromParent();
+        this.beams.delete(unit);
+        continue;
+      }
+      // Pulses arrive five times a second; gliding between them keeps the sweep smooth.
+      b.end.lerp(b.to, 1 - Math.exp(-dt * 22));
+      from.y += 1.25;
+      to.copy(b.end).sub(from);
+      const len = to.length();
+      to.normalize();
+      from.addScaledVector(to, 0.9);
+      b.o.position.copy(from).addScaledVector(to, (len - 0.9) / 2);
+      b.o.lookAt(b.end);
+      const w = 1 + Math.sin(now * 60) * 0.18;
+      b.core.scale.set(0.09 * w, 0.09 * w, Math.max(0.1, len - 0.9));
+      b.halo.scale.set(0.3 * w, 0.3 * w, Math.max(0.1, len - 0.9));
+      for (let i = 0; i < 3; i++) {
+        const k = Math.random() * (len - 0.9);
+        this.glow.emit({ n: 1, x: from.x + to.x * k, y: from.y + to.y * k, z: from.z + to.z * k, spread: 0.15, speed: 1.5, up: 1.5, life: 0.35, size: 0.3, color: 0xffd98a, to: 0xc02a10, gravity: -2 });
+      }
+      this.glow.emit({ n: 3, x: b.end.x, y: b.end.y, z: b.end.z, spread: 0.2, speed: 5, up: 2, life: 0.3, size: 0.4, color: 0xfff3d0, to: 0xff6b2c, drag: 3 });
+    }
+
+    this.tethers = this.tethers.filter((t) => {
+      t.life -= dt;
+      const ha = this.anchor(t.from, from);
+      const hb = this.anchor(t.to, to);
+      if (t.life <= 0 || !ha || !hb) {
+        t.o.removeFromParent();
+        return false;
+      }
+      from.y += ha * 0.6;
+      to.y += hb * 0.55;
+      const len = from.distanceTo(to);
+      t.o.position.copy(from).lerp(to, 0.5);
+      t.o.lookAt(to);
+      const w = (t.move === MOB_MEND ? 0.035 : 0.075) * (1 + Math.sin(now * 14) * 0.25);
+      t.o.scale.set(w, w, len);
+      // Beads run along the line the way the stuff is flowing: from a Mendmoth to its friend, from a victim to the Wickeater.
+      const k = t.move === MOB_DRAIN ? 1 - ((now * 1.6) % 1) : (now * 1.6) % 1;
+      at.copy(from).lerp(to, k);
+      if (t.move === MOB_MEND) this.glow.emit({ n: 1, x: at.x, y: at.y, z: at.z, life: 0.3, size: 0.3, color: 0xffd0ea, to: GLOAM, drag: 0 });
+      else if (t.move === MOB_DRAIN) this.glow.emit({ n: 2, x: at.x, y: at.y, z: at.z, spread: 0.1, life: 0.35, size: 0.34, color: 0xffe2a0, to: GLOAM, drag: 0 });
+      else if (Math.random() < 0.6) this.dust.emit({ n: 1, x: at.x, y: at.y, z: at.z, spread: 0.1, life: 0.4, size: 0.16, color: 0xe8fbff, to: 0x5fc0e8, gravity: 9 });
       return true;
     });
 

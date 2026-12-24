@@ -78,5 +78,12 @@ export function noMobs(sim: Sim) {
   sim.mobs.clear();
 }
 
+/** Let creatures think and fight, but stop new ones turning up on their own. */
+export function tame(sim: Sim) {
+  const g = sim.gloam as any;
+  g.populate = g.tickBoss = g.tickElite = () => {};
+  sim.mobs.clear();
+}
+
 /** A flat, dry, prop-free patch outside the sanctuary: the Ring. */
 export const FIELD = { x: 0, z: -94 };

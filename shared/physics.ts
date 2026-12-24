@@ -41,6 +41,8 @@ export interface Wall {
 }
 
 export const BTN_JUMP = 1;
+/** This command carries an aim although it casts nothing: a held beam being steered. */
+export const BTN_AIM = 2;
 
 export interface Cmd {
   seq: number;

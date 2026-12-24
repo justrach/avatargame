@@ -1,4 +1,4 @@
-import { ELEMENTS, MOVES, type MoveKind } from '../../shared/moves.ts';
+import { CAST_DODGE, CAST_ULT, ELEMENTS, MOVES, SLOT_LEVELS, SLOTS, type MoveKind } from '../../shared/moves.ts';
 import {
   CLOAKS, GUILD_COLORS, HATS, type ClientMsg, type GuildSummary, type GuildView, type Look, type MeState, type Progress, type RosterEntry,
 } from '../../shared/protocol.ts';
@@ -54,6 +54,15 @@ const KIND_ICON: Record<MoveKind, string> = {
   dash: 'M10 3 21 12 10 21v-5H7v-8h3zM1 7h4v2.500H1zm0 4h3v2.500H1zm0 4h4v2.500H1z',
   chain: 'M13 1 3 13h6l-3 10 6-8 3 3 6-9h-4l-3 3-2-1h4z',
   blink: 'M2 6h5v12H2zm8 2h3v8h-3zm5-6h7v20h-7z',
+  mark: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 4a6 6 0 1 1 0 12 6 6 0 0 1 0-12zm0 3.500a2.500 2.500 0 1 0 0 5 2.500 2.500 0 0 0 0-5z',
+  beam: 'M1 10h5V7l4 2h13v6H10l-4 2v-3H1z',
+  tether: 'M5 2a4 4 0 1 1 0 8 4 4 0 0 1 0-8zm14 12a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM8 9l2-1.500c2 3.500 4 2.500 6.500 5l2 2-2 1.500c-2-3-5-2-7-5z',
+  rally: 'M12 1l7 7h-4v6H9V8H5zM3 17h18v2.500H3zm3 4h12v2H6z',
+  trap: 'M1 14l3-7 3 5 3-6 2 5 2-5 3 6 3-5 3 7v7H1z',
+  counter: 'M4 2h9c5 0 8 3 8 7v6h-4V9c0-2-1-3-4-3H4zM7 12v3.500h7v4H7V23l-6-5.500z',
+  swap: 'M7 2 1 8l6 6v-4h9V6H7zm10 8 6 6-6 6v-4H8v-4h9z',
+  sentry: 'M9 1h6v3h-1.500v2c3 1 4.500 3.500 4.500 7v8a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2v-8c0-3.500 1.500-6 4.500-7V4H9zm4 9-4 5h2.500l-1 4 4-5.500H12z',
+  recall: 'M9 3 2 9l7 6v-4h6a3 3 0 0 1 0 6H5v4h10a7 7 0 0 0 0-14H9z',
 };
 const DODGE_ICON = 'M4 4c8 0 12 4 13 9h5l-7 8-7-8h5c-1-3-4-5-9-5z';
 const GLOW_ICON = 'M12 1l2.500 7H22l-6 4.500L18.500 20 12 15.500 5.500 20 8 12.500 2 8h7.500z';
@@ -79,7 +88,7 @@ export interface Saved {
   look: Look;
 }
 
-const KEYS = ['Left', 'Right', 'Q', 'E'];
+const KEYS = ['Left', 'Right', 'Q', 'E', 'C', 'V'];
 
 export class Ui {
   private hooks: UiHooks;
@@ -251,7 +260,7 @@ export class Ui {
       ontouchend: () => this.hooks.press(slot, false),
       ontouchcancel: () => this.hooks.press(slot, false),
     });
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < SLOTS; i++) {
       const cover = h('i');
       const num = h('em');
       const name = h('b');
@@ -262,9 +271,9 @@ export class Ui {
     const dc = h('i');
     const dn = h('em');
     const dic = icon(DODGE_ICON);
-    const dodge = h('button', { class: 'mv sq', tabindex: -1, 'aria-label': 'Dodge', ontouchstart: (e: Event) => { e.preventDefault(); this.hooks.special(6); } }, dic as unknown as Node, h('kbd', {}, 'Shift'), dc, dn);
+    const dodge = h('button', { class: 'mv sq', tabindex: -1, 'aria-label': 'Dodge', ontouchstart: (e: Event) => { e.preventDefault(); this.hooks.special(CAST_DODGE); } }, dic as unknown as Node, h('kbd', {}, 'Shift'), dc, dn);
     this.mvs.push({ root: dodge, cover: dc, num: dn, icon: dic, name: h('b'), shown: 'x' });
-    this.glowBtn = h('button', { class: 'mv sq glow', tabindex: -1, 'aria-label': 'Overglow', ontouchstart: (e: Event) => { e.preventDefault(); this.hooks.special(5); } }, this.glowCover, icon(GLOW_ICON) as unknown as Node, h('kbd', {}, 'R'));
+    this.glowBtn = h('button', { class: 'mv sq glow', tabindex: -1, 'aria-label': 'Overglow', ontouchstart: (e: Event) => { e.preventDefault(); this.hooks.special(CAST_ULT); } }, this.glowCover, icon(GLOW_ICON) as unknown as Node, h('kbd', {}, 'R'));
     this.els = ELEMENTS.map((e, i) => h('button', { class: 'e', tabindex: -1, c: css(e.color), 'aria-label': e.name, onclick: () => this.hooks.element(i) }, icon(EL_ICON[i]) as unknown as Node));
 
     this.chatForm = h('form', { hidden: true, onsubmit: (e: Event) => { e.preventDefault(); this.sendChat(); } }, this.chatCh, this.chatInput);
@@ -315,8 +324,8 @@ export class Ui {
     document.documentElement.style.setProperty('--el', css(ELEMENTS[p.el].color));
   }
 
-  /** cds: remaining and total seconds for the four slots and the dodge. */
-  vitals(me: MeState, focus: number, el: number, cds: [number, number][]) {
+  /** cds: remaining and total seconds for each move slot, then the dodge. */
+  vitals(me: MeState, focus: number, el: number, cds: [number, number][], live = -1) {
     this.hp.style.transform = this.hpLag.style.transform = `scaleX(${me.hp / me.mh})`;
     this.sh.style.transform = `scaleX(${Math.min(1, me.sh / me.mh)})`;
     this.hpText.textContent = me.sh ? `${me.hp} + ${me.sh}` : String(me.hp);
@@ -327,18 +336,24 @@ export class Ui {
       e.classList.toggle('off', !og && !((this.prog?.att ?? 0) & (1 << i)));
     });
     this.mvs.forEach((m, i) => {
-      if (i < 4) {
+      let locked = false;
+      if (i < SLOTS) {
         const mv = MOVES[el][i];
         if (m.shown !== mv.name) {
           m.shown = m.name.textContent = mv.name;
           m.icon.firstElementChild!.setAttribute('d', KIND_ICON[mv.kind]);
           m.root.style.setProperty('--el', css(ELEMENTS[el].color));
         }
-        m.root.classList.toggle('poor', focus < mv.cost);
+        locked = (this.prog?.lvl ?? 1) < SLOT_LEVELS[i];
+        m.root.classList.toggle('locked', locked);
+        m.root.classList.toggle('poor', !locked && focus < mv.cost && i !== live);
+        // A recall with its spark still out: pressing again brings you back.
+        m.root.classList.toggle('live', i === live);
       }
       const [left, all] = cds[i];
       m.cover.style.transform = `scaleY(${left > 0 ? Math.min(1, left / all) : 0})`;
-      const t = left > 0.95 ? String(Math.ceil(left)) : '';
+      // A slot that has not opened yet shows the level that opens it where the countdown goes.
+      const t = locked ? `Lv ${SLOT_LEVELS[i]}` : left > 0.95 ? String(Math.ceil(left)) : '';
       if (m.num.textContent !== t) m.num.textContent = t;
     });
     this.glowCover.style.transform = `scaleY(${og ? 1 - Math.min(1, me.og / 9) : 1 - me.gl / 100})`;
@@ -620,13 +635,16 @@ export class Ui {
       this.hooks.quality(q);
       this.render();
     } }, q[0].toUpperCase() + q.slice(1)));
-    const keys: [string, string][] = [['WASD', 'Move'], ['Space', 'Jump, hold to float'], ['Shift', 'Dodge'], ['Left click', 'Basic attack'], ['Right click', 'Second move'], ['Q', 'Third move'], ['E', 'Fourth move'], ['R', 'Overglow, when full'], ['1-5', 'Switch element'], ['F', 'Use a shrine'], ['B', 'Go home'], ['Enter', 'Chat'], ['P', 'Show ping']];
+    const keys: [string, string][] = [['WASD', 'Move'], ['Space', 'Jump, hold to float'], ['Shift', 'Dodge'], ['Left click', 'Basic attack'], ['Right click', 'Second move'], ['Q', 'Third move'], ['E', 'Fourth move'], ['C', `Fifth move, from level ${SLOT_LEVELS[4]}`], ['V', `Sixth move, from level ${SLOT_LEVELS[5]}`], ['R', 'Overglow, when full'], ['1-5', 'Switch element'], ['F', 'Use a shrine'], ['B', 'Go home'], ['Enter', 'Chat'], ['P', 'Show ping']];
     return [
       h('h2', {}, 'How it works'),
-      h('p', {}, 'You start with one element. Shrines teach the rest, at levels 2, 4, 6 and 8. Creatures, duels and beacons all give experience. Nobody can hurt you inside the Hearth’s lamp posts; past them, anyone can.'),
+      h('p', {}, `You start with one element. Shrines teach the rest, at levels 2, 4, 6 and 8. Every element opens a fifth move at level ${SLOT_LEVELS[4]} and a sixth at level ${SLOT_LEVELS[5]}. Creatures, duels and beacons all give experience. Nobody can hurt you inside the Hearth’s lamp posts; past them, anyone can.`),
       h('div', { class: 'keys' }, ...keys.map(([k, t]) => h('div', {}, h('kbd', {}, k), ' ' + t))),
       h('h3', {}, `${ELEMENTS[el].name} moves`),
-      h('div', { class: 'book' }, ...MOVES[el].map((m) => h('div', { c: css(ELEMENTS[el].color) }, icon(KIND_ICON[m.kind]) as unknown as Node, h('span', {}, h('b', {}, m.name), m.desc)))),
+      h('div', { class: 'book' }, ...MOVES[el].map((m, i) => {
+        const shut = (this.prog?.lvl ?? 1) < SLOT_LEVELS[i];
+        return h('div', { c: css(ELEMENTS[el].color), class: shut ? 'shut' : '' }, icon(KIND_ICON[m.kind]) as unknown as Node, h('span', {}, h('b', {}, m.name, !this.touch && h('kbd', {}, KEYS[i])), m.desc, shut && h('em', {}, ` Opens at level ${SLOT_LEVELS[i]}.`)));
+      })),
       h('h3', {}, 'Reactions'),
       h('p', {}, 'Volt on a soaked target conducts. Ember on soaked bursts into steam. Stone on soaked mires them in place. Gale on a burning target spreads the fire. Tide on burning quenches for extra damage.'),
       h('h3', {}, 'Settings'),

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, test } from 'vitest';
 import { BTN_JUMP, newBody, stepBody, STEP } from '../shared/physics.ts';
-import { ATTUNE_LEVELS, CAST_DODGE, CAST_ULT, EMBER, GALE, RX_CONDUCT, RX_WILDFIRE, STONE, TIDE, VOLT } from '../shared/moves.ts';
+import { ATTUNE_LEVELS, CAST_DODGE, CAST_ULT, castOf, EMBER, GALE, moveIndex, RX_CONDUCT, RX_WILDFIRE, SLOTS, STONE, TIDE, VOLT } from '../shared/moves.ts';
 import { HULK } from '../shared/mobs.ts';
 import { RING } from '../shared/world.ts';
 import type { Sim } from '../server/sim.ts';
@@ -182,8 +182,9 @@ describe('combat', () => {
   });
   test('every move can be cast without breaking the simulation', () => {
     faceOff(4);
+    a.p.rec.lvl = 5;
     for (let el = 0; el < 5; el++)
-      for (let slot = 1; slot <= 4; slot++) {
+      for (let slot = 0; slot < SLOTS; slot++) {
         a.put(FIELD.x, FIELD.z);
         b.put(FIELD.x, FIELD.z + 4);
         a.p.rec.att = 31;
@@ -193,9 +194,10 @@ describe('combat', () => {
         a.p.st.stun = a.p.st.root = 0;
         b.p.hp = b.p.maxHp;
         const n = a.events('c').length;
-        cast(a, slot, { ad: 4 });
+        cast(a, castOf(slot), { ad: 4 });
         run(sim, 1.2);
         expect(a.events('c').length, `el ${el} slot ${slot}`).toBe(n + 1);
+        expect(a.events('c').at(-1)![2]).toBe(moveIndex(el, slot));
         for (const p of [a.p, b.p]) expect(Number.isFinite(p.b.x + p.b.y + p.b.z + p.hp)).toBe(true);
       }
   });

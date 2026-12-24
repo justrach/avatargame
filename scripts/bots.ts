@@ -4,9 +4,9 @@
 //   SERVER=wss://... npm run bots     against a deployed server
 //   ORIGIN=https://your-site ...      when that server only admits its own site (ALLOWED_ORIGINS)
 import net from 'node:net';
-import { encodeInput, F_DEAD, F_SAFE, PROTOCOL, SnapView, Writer } from '../shared/protocol.ts';
+import { cdAt, encodeInput, F_DEAD, F_SAFE, PROTOCOL, SnapView, Writer } from '../shared/protocol.ts';
 import type { Cmd } from '../shared/physics.ts';
-import { MOVES } from '../shared/moves.ts';
+import { CAST_DODGE, CAST_ULT, castOf, MOVES, SLOT_LEVELS } from '../shared/moves.ts';
 import { RING } from '../shared/world.ts';
 
 const count = Number(process.argv[2] ?? 4);
@@ -39,6 +39,7 @@ function bot(i: number) {
   ws.binaryType = 'arraybuffer';
   let seq = 0;
   let el = i % 5;
+  let lvl = 1;
   // Bots speak the same binary protocol as the game: one command a step up, one snapshot a tick down.
   const view = new SnapView();
   const out = new Writer(64);
@@ -68,7 +69,10 @@ function bot(i: number) {
     stats.bytes += e.data.length;
     if (m.t === 'err') console.log(name, m.m);
     else if (m.t === 'kill' && m.a === name) stats.kills++;
-    else if (m.t === 'prog') el = m.p.el;
+    else if (m.t === 'prog') {
+      el = m.p.el;
+      lvl = m.p.lvl;
+    }
     else if (m.t === 'duelask') setTimeout(() => ws.send(JSON.stringify({ t: 'duel', op: 'yes', id: m.id })), 800);
     else if (m.t === 'invite') setTimeout(() => ws.send(JSON.stringify({ t: 'guild', op: 'join', id: m.id })), 800);
   };
@@ -102,11 +106,12 @@ function bot(i: number) {
       mx = (dx / d) * close + (dz / d) * strafe * 0.8;
       mz = (dz / d) * close - (dx / d) * strafe * 0.8;
       if (d < 22 && Math.random() < 0.1) {
-        const ready = [0, 1, 2, 3].filter((s) => me.cd[s] <= 0 && me.fo >= MOVES[el][s].cost);
-        if (ready.length) cast = ready[Math.floor(Math.random() * ready.length)] + 1;
+        // The fifth and sixth moves open as a bot levels up from its wins, the same as for anyone else.
+        const ready = MOVES[el].map((_, s) => s).filter((s) => lvl >= SLOT_LEVELS[s] && me.cd[cdAt(s)] <= 0 && me.fo >= MOVES[el][s].cost);
+        if (ready.length) cast = castOf(ready[Math.floor(Math.random() * ready.length)]);
       }
-      if (me.gl >= 100) cast = 5;
-      else if (Math.random() < 0.005) cast = 6;
+      if (me.gl >= 100) cast = CAST_ULT;
+      else if (Math.random() < 0.005) cast = CAST_DODGE;
     } else if (Math.hypot(mx, mz) < 3) goal = { x: RING.x + (Math.random() - 0.5) * 26, z: RING.z + (Math.random() - 0.5) * 26 };
     const l = Math.max(1, Math.hypot(mx, mz));
     cmds[0] = { seq: ++seq, mx: mx / l, mz: mz / l, yaw: f ? ay : Math.atan2(mx, mz), btn: Math.random() < 0.01 ? 1 : 0, cast, ay, ap, ad };

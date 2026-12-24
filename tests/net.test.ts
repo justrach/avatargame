@@ -2,7 +2,7 @@ import { describe, expect, test } from 'vitest';
 import { Ghost, Playout } from '../client/src/interp.ts';
 import { Lane } from '../client/src/netsim.ts';
 import { Predictor, type PredCmd } from '../client/src/predict.ts';
-import { newBody, stepBody, STEP, type Body } from '../shared/physics.ts';
+import { BTN_AIM, newBody, stepBody, STEP, type Body } from '../shared/physics.ts';
 import { decodeInput, encodeInput, F_GLIDE, F_GROUND, F_SWIM, quantCmd, SnapView, Writer } from '../shared/protocol.ts';
 import { Track } from '../shared/track.ts';
 import { realmSeed, RING, WorldGen } from '../shared/world.ts';
@@ -295,4 +295,13 @@ describe('everyone else', () => {
 test('a snapshot reader refuses rubbish', () => {
   const v = new SnapView();
   for (const junk of [[], [1], [7, 1, 2], [1, 0, 5, 0, 1, 0, 3, 2]]) expect(v.read(new Uint8Array(junk))).toBe(false);
+});
+
+test('a held beam can be steered over the wire, and is only that wide', () => {
+  const c = { seq: 1, mx: 0, mz: 0, yaw: 0.5, btn: BTN_AIM, cast: 0, ay: 0.5, ap: -0.3, ad: 12 };
+  const steered = decodeInput(encodeInput(new Writer(64), [c], 0, 1, 0, 0))!;
+  expect(steered.cmds[0]).toEqual(quantCmd(c));
+  expect(steered.cmds[0].ap).toBeCloseTo(-0.3, 3);
+  const walking = encodeInput(new Writer(64), [{ ...c, btn: 0 }], 0, 1, 0, 0);
+  expect(walking.length).toBe(encodeInput(new Writer(64), [c], 0, 1, 0, 0).length - 6);
 });

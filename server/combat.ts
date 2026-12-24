@@ -1,13 +1,15 @@
 import { applyBlink, applyImpulse, type Cmd, type Mods } from '../shared/physics.ts';
 import {
-  DODGE, EMBER, GALE, MOB_NOVA, MOB_SLAM, MOB_SPIT, moveIndex, MOVES, OVERGLOW, RX_CONDUCT, RX_MIRED, RX_QUENCH, RX_STEAM, RX_WILDFIRE,
-  STONE, TIDE, VOLT, type Move,
+  DODGE, EMBER, GALE, MOB_LOB, MOB_NOVA, MOB_SLAM, MOB_SPIT, MOB_SWEEP, moveIndex, MOVES, OVERGLOW, RECALL_LOCK, RX_BRAND, RX_CONDUCT, RX_MIRED,
+  RX_QUENCH, RX_STEAM, RX_WILDFIRE, SLOT_LEVELS, STONE, TIDE, VOLT, type Move,
 } from '../shared/moves.ts';
+import { LOB_DELAY, SWEEP_ARC, SWEEP_RANGE } from '../shared/mobs.ts';
 import { inHearth } from '../shared/world.ts';
+import { castArt, comeBack, interrupt, riposte, tickArts, tickSentry } from './arts.ts';
 import { killMob, type Mob } from './gloam.ts';
 import type { Player, Sim, Unit } from './sim.ts';
 
-type Fighter = Player | Mob;
+export type Fighter = Player | Mob;
 
 export interface Shot {
   id: number;
@@ -25,6 +27,10 @@ export interface Shot {
   ends: number;
   hit: Set<number>;
   wave: boolean;
+  /** steady acceleration, for shots that turn round and come home */
+  ax: number;
+  ay: number;
+  az: number;
 }
 
 export interface Zone {
@@ -47,8 +53,8 @@ export interface Zone {
   burst: boolean;
 }
 
-const isPlayer = (u: Fighter): u is Player => u.kind === 'player';
-const CHEST = 1.25;
+export const isPlayer = (u: Fighter): u is Player => u.kind === 'player';
+export const CHEST = 1.25;
 /** Casts may arrive this early because packets bunch up. The debt carries over, so the average rate still holds. */
 const JITTER = 0.12;
 
@@ -61,11 +67,11 @@ export function canHurt(sim: Sim, src: Fighter, tgt: Fighter): boolean {
   return !src.rec.gid || src.rec.gid !== tgt.rec.gid;
 }
 
-const isAlly = (a: Fighter, b: Fighter) =>
+export const isAlly = (a: Fighter, b: Fighter) =>
   a === b || (isPlayer(a) && isPlayer(b) && !a.duel && !b.duel && a.rec.gid !== '' && a.rec.gid === b.rec.gid);
 
 /** Raw damage: shields, credit, death. Callers have already checked canHurt. */
-function hurt(sim: Sim, src: Fighter, tgt: Fighter, amount: number, el: number) {
+export function hurt(sim: Sim, src: Fighter, tgt: Fighter, amount: number, el: number) {
   const now = sim.now;
   let left = amount;
   if (tgt.st.shieldEnd > now && tgt.st.shield > 0) {
@@ -103,9 +109,25 @@ export function strike(sim: Sim, src: Fighter, tgt: Fighter, el: number, mv: Par
   const now = sim.now;
   if (!canHurt(sim, src, tgt) || tgt.st.iframe > now) return false;
   const s = tgt.st;
+  if (s.counter > now && isPlayer(tgt)) {
+    // Braced: the whole hit is swallowed, statuses and all, and the ground answers for it.
+    s.counter = 0;
+    riposte(sim, tgt, src);
+    return false;
+  }
   const heavy = isPlayer(tgt) ? 1 : tgt.def.heavy;
   let rx = 0;
-  if (now > s.rx) {
+  if (s.mark > now && s.markSrc === src.id && el === EMBER && !mv.mark && dmg > 0) {
+    // A brand goes off on its caster's next Ember hit. It is not one of the five reactions, so it does not wait for them.
+    const pop = MOVES[EMBER][4].pop!;
+    const extra = pop.dmg * (isPlayer(src) ? sim.dmgMul(src) : 1);
+    s.mark = 0;
+    dmg += extra;
+    for (const u of [...sim.units()])
+      if (u !== tgt && Math.hypot(u.b.x - tgt.b.x, u.b.z - tgt.b.z) < pop.radius + u.radius && canHurt(sim, src, u)) hurt(sim, src, u, extra * (pop.splash ?? 0), el);
+    ignite(sim, src, tgt, pop.burn ?? 0);
+    sim.emit(tgt.b.x, tgt.b.z, ['r', tgt.id, RX_BRAND]);
+  } else if (now > s.rx) {
     const wet = s.soak > now;
     const lit = s.burn > now;
     if (el === VOLT && wet) {
@@ -141,6 +163,10 @@ export function strike(sim: Sim, src: Fighter, tgt: Fighter, el: number, mv: Par
   if (mv.burn && rx !== RX_STEAM) ignite(sim, src, tgt, mv.burn);
   if (mv.soak && rx !== RX_QUENCH) s.soak = now + mv.soak;
   if (mv.slow) s.slow = now + mv.slow;
+  if (mv.mark) {
+    s.mark = now + mv.mark;
+    s.markSrc = src.id;
+  }
   if ((mv.stun || mv.root) && heavy > 0.1) control(sim, tgt, mv.stun ?? 0, mv.root ?? 0);
   const braced = isPlayer(tgt) && s.shieldEnd > now && s.shield > 0 ? 0.35 : 1;
   const k = (mv.knock ?? 0) * heavy * braced;
@@ -183,7 +209,7 @@ export function tickStatus(sim: Sim, u: Fighter) {
 
 // -------------------------------------------------------------------- casting
 
-function area(sim: Sim, src: Fighter, el: number, mv: Partial<Move>, dmg: number, x: number, y: number, z: number, r: number) {
+export function area(sim: Sim, src: Fighter, el: number, mv: Partial<Move>, dmg: number, x: number, y: number, z: number, r: number) {
   for (const u of [...sim.units()]) {
     const dx = u.b.x - x;
     const dz = u.b.z - z;
@@ -200,10 +226,13 @@ export function addZone(sim: Sim, src: Fighter, el: number, move: number, mv: Pa
   };
   sim.zones.set(zone.id, zone);
   sim.emit(x, z, ['z', zone.id, src.id, move, x, y, z, zone.vx, zone.vz, o.r, delay, o.ttl]);
+  return zone;
 }
 
 export function addShot(sim: Sim, src: Fighter, el: number, move: number, mv: Partial<Move>, dmg: number, x: number, y: number, z: number, vx: number, vy: number, vz: number, wave = false) {
-  const s: Shot = { id: sim.id(), src, el, move, mv, dmg, x, y, z, vx, vy, vz, ends: sim.now + (mv.ttl ?? 2), hit: new Set(), wave };
+  // A turning shot slows steadily, so it stops at the far end and is back where it started after twice the turn time.
+  const k = mv.turn ? -1 / mv.turn : 0;
+  const s: Shot = { id: sim.id(), src, el, move, mv, dmg, x, y, z, vx, vy, vz, ends: sim.now + (mv.ttl ?? 2), hit: new Set(), wave, ax: vx * k, ay: vy * k, az: vz * k };
   sim.shots.set(s.id, s);
   sim.emit(x, z, ['j', s.id, src.id, move, x, y, z, vx, vy, vz]);
 }
@@ -211,18 +240,28 @@ export function addShot(sim: Sim, src: Fighter, el: number, move: number, mv: Pa
 export function castMove(sim: Sim, p: Player, slot: number, c: Cmd) {
   const el = p.rec.el;
   const mv = MOVES[el]?.[slot];
-  if (!mv) return;
+  if (!mv || p.rec.lvl < SLOT_LEVELS[slot]) return;
   const key = el + ':' + slot;
   const og = p.st.overglow > sim.now;
   const ready = p.cds.get(key) ?? 0;
-  if (ready > sim.now + JITTER || p.focus < mv.cost) return;
-  p.cds.set(key, Math.max(sim.now, ready) + mv.cd * (og ? OVERGLOW.cdMul : 1));
-  p.focus -= mv.cost;
-  p.st.iframe = Math.min(p.st.iframe, sim.now); // attacking ends spawn protection
+  if (ready > sim.now + JITTER) return;
+  const cd = mv.cd * (og ? OVERGLOW.cdMul : 1);
   const mul = sim.dmgMul(p) * (og ? OVERGLOW.dmgMul : 1);
-  const dmg = mv.dmg * mul;
   const idx = moveIndex(el, slot);
   const b = p.b;
+  // The second press of a recall is free: it was paid for when the spark was left.
+  if (mv.kind === 'recall' && comeBack(sim, p, mv, idx, mul)) {
+    p.cds.set(key, sim.now + cd);
+    sim.emit(b.x, b.z, ['c', p.id, idx]);
+    return;
+  }
+  if (p.focus < mv.cost) return;
+  p.cds.set(key, Math.max(sim.now, ready) + cd);
+  p.focus -= mv.cost;
+  p.st.iframe = Math.min(p.st.iframe, sim.now); // attacking ends spawn protection
+  // Doing anything else lets go of a held beam and drops a brace.
+  interrupt(p);
+  const dmg = mv.dmg * mul;
   sim.emit(b.x, b.z, ['c', p.id, idx]);
 
   const fx = Math.sin(c.ay);
@@ -232,6 +271,7 @@ export function castMove(sim: Sim, p: Player, slot: number, c: Cmd) {
 
   switch (mv.kind) {
     case 'shot':
+    case 'mark':
       addShot(sim, p, el, idx, mv, dmg, b.x + fx * 0.7, sy, b.z + fz * 0.7, fx * cp * mv.speed!, Math.sin(c.ap) * mv.speed!, fz * cp * mv.speed!);
       break;
     case 'wave':
@@ -295,6 +335,15 @@ export function castMove(sim: Sim, p: Player, slot: number, c: Cmd) {
       addZone(sim, p, el, idx, mv, mul, x, z, { r: mv.radius!, delay: mv.delay, ttl: mv.ttl!, vx: fx * roll, vz: fz * roll, follow: mv.at === 'follow' });
       break;
     }
+    default:
+      if (castArt(sim, p, el, mv, idx, mul, c)) {
+        // A recall is live again almost at once, for the trip back. Its real cooldown starts when the spark is spent.
+        if (mv.kind === 'recall') p.cds.set(key, sim.now + RECALL_LOCK);
+      } else {
+        // Nothing to latch on to: hand the focus back and let them try again shortly.
+        p.focus += mv.cost;
+        p.cds.set(key, sim.now + 1);
+      }
   }
 }
 
@@ -303,6 +352,7 @@ export function dodge(sim: Sim, p: Player, c: Cmd, m: Mods) {
   if (ready > sim.now + JITTER || p.focus < DODGE.cost || m.locked || p.b.swim) return;
   p.cds.set('dodge', Math.max(sim.now, ready) + DODGE.cd);
   p.focus -= DODGE.cost;
+  interrupt(p);
   p.st.iframe = Math.max(p.st.iframe, sim.now + DODGE.iframes);
   const yaw = Math.hypot(c.mx, c.mz) > 0.1 ? Math.atan2(c.mx, c.mz) : c.yaw;
   applyImpulse(p.b, yaw, DODGE.impulse, 0);
@@ -319,38 +369,50 @@ export function overglow(sim: Sim, p: Player) {
   sim.emit(p.b.x, p.b.z, ['o', p.id]);
 }
 
-function sees(sim: Sim, a: Unit, b: Unit): boolean {
-  const n = Math.ceil(Math.hypot(b.b.x - a.b.x, b.b.z - a.b.z) / 2);
+/** True when nothing solid stands between two points: no hill, no raised wall. */
+export function clearPath(sim: Sim, x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): boolean {
+  const n = Math.ceil(Math.hypot(x1 - x0, z1 - z0) / 2);
   for (let i = 1; i < n; i++) {
     const t = i / n;
-    const x = a.b.x + (b.b.x - a.b.x) * t;
-    const z = a.b.z + (b.b.z - a.b.z) * t;
-    const y = a.b.y + 1.4 + (b.b.y - a.b.y) * t;
+    const x = x0 + (x1 - x0) * t;
+    const z = z0 + (z1 - z0) * t;
+    const y = y0 + (y1 - y0) * t;
     if (sim.gen.groundAt(x, z) > y) return false;
     if (sim.walls.some((w) => y < w.top && Math.hypot(w.x - x, w.z - z) < w.r)) return false;
   }
   return true;
 }
 
-function chain(sim: Sim, p: Player, el: number, mv: Move, dmg: number, c: Cmd) {
+export const sees = (sim: Sim, a: Unit, b: Unit) => clearPath(sim, a.b.x, a.b.y + 1.4, a.b.z, b.b.x, b.b.y + 1.4, b.b.z);
+
+/** The unit closest to where a player is aiming, within a cone, that they can see. Friends count only when asked for. */
+export function pick(sim: Sim, p: Player, c: Cmd, range: number, arc: number, friends = false): Fighter | null {
   const cp = Math.cos(c.ap);
   const f = [Math.sin(c.ay) * cp, Math.sin(c.ap), Math.cos(c.ay) * cp];
   const sy = p.b.y + CHEST;
   let best: Fighter | null = null;
   let score = Infinity;
   for (const u of sim.units()) {
-    if (!canHurt(sim, p, u)) continue;
+    if (!canHurt(sim, p, u) && !(friends && u !== p && !u.dead && isAlly(p, u))) continue;
     const dx = u.b.x - p.b.x;
     const dy = u.b.y + u.height * 0.55 - sy;
     const dz = u.b.z - p.b.z;
     const d = Math.hypot(dx, dy, dz);
-    if (d > mv.range! + u.radius) continue;
+    if (d > range + u.radius) continue;
     const ang = Math.acos(Math.min(1, (dx * f[0] + dy * f[1] + dz * f[2]) / (d || 1)));
-    if (ang < mv.arc! + u.radius / Math.max(1, d) && ang + d * 0.01 < score && sees(sim, p, u)) {
+    if (ang < arc + u.radius / Math.max(1, d) && ang + d * 0.01 < score && sees(sim, p, u)) {
       best = u;
       score = ang + d * 0.01;
     }
   }
+  return best;
+}
+
+function chain(sim: Sim, p: Player, el: number, mv: Move, dmg: number, c: Cmd) {
+  const cp = Math.cos(c.ap);
+  const f = [Math.sin(c.ay) * cp, Math.sin(c.ap), Math.cos(c.ay) * cp];
+  const sy = p.b.y + CHEST;
+  const best = pick(sim, p, c, mv.range!, mv.arc!);
   const pts = [p.b.x, sy, p.b.z];
   if (!best) {
     const d = Math.min(mv.range!, Math.max(4, c.ad));
@@ -382,8 +444,9 @@ function chain(sim: Sim, p: Player, el: number, mv: Move, dmg: number, c: Cmd) {
 // ----------------------------------------------------------------- simulation
 
 export function tickCombat(sim: Sim, dt: number) {
-  for (const s of [...sim.shots.values()]) (s.wave ? tickWave : tickShot)(sim, s, dt);
+  for (const s of [...sim.shots.values()]) (s.wave ? tickWave : s.mv.turn ? tickReturning : tickShot)(sim, s, dt);
   for (const z of [...sim.zones.values()]) tickZone(sim, z, dt);
+  tickArts(sim, dt);
 }
 
 function endShot(sim: Sim, s: Shot, hit: boolean) {
@@ -443,6 +506,33 @@ function tickShot(sim: Sim, s: Shot, dt: number) {
   if (sim.now >= s.ends) endShot(sim, s, false);
 }
 
+/** A blade that flies out, stops, and comes back along the same line, cutting everything it passes once each way. */
+function tickReturning(sim: Sim, s: Shot, dt: number) {
+  const out = s.vx * s.ax + s.vy * s.ay + s.vz * s.az < 0;
+  s.vx += s.ax * dt;
+  s.vy += s.ay * dt;
+  s.vz += s.az * dt;
+  if (out && s.vx * s.ax + s.vy * s.ay + s.vz * s.az >= 0) s.hit.clear();
+  const dx = s.vx * dt;
+  const dy = s.vy * dt;
+  const dz = s.vz * dt;
+  const len2 = dx * dx + dy * dy + dz * dz || 1e-6;
+  const rad = s.mv.radius ?? 0.5;
+  for (const u of [...sim.units()]) {
+    if (u === s.src || s.hit.has(u.id) || !canHurt(sim, s.src, u)) continue;
+    const cy = u.b.y + u.height / 2;
+    const t = Math.min(1, Math.max(0, ((u.b.x - s.x) * dx + (cy - s.y) * dy + (u.b.z - s.z) * dz) / len2));
+    const py = s.y + dy * t;
+    if (Math.hypot(u.b.x - s.x - dx * t, u.b.z - s.z - dz * t) < u.radius + rad && py > u.b.y - rad && py < u.b.y + u.height + rad)
+      if (strike(sim, s.src, u, s.el, s.mv, s.dmg, s.vx, s.vz)) s.hit.add(u.id);
+  }
+  s.x += dx;
+  s.y += dy;
+  s.z += dz;
+  const stopped = s.y < sim.gen.groundAt(s.x, s.z) || sim.walls.some((w) => s.y < w.top && Math.hypot(w.x - s.x, w.z - s.z) < w.r);
+  if (stopped || sim.now >= s.ends) endShot(sim, s, stopped);
+}
+
 function tickWave(sim: Sim, s: Shot, dt: number) {
   s.x += s.vx * dt;
   s.z += s.vz * dt;
@@ -463,6 +553,7 @@ function tickWave(sim: Sim, s: Shot, dt: number) {
 
 function tickZone(sim: Sim, z: Zone, dt: number) {
   const now = sim.now;
+  if (z.mv.kind === 'sentry') return tickSentry(sim, z);
   if (z.follow) {
     if (z.src.dead) return void sim.zones.delete(z.id);
     z.x = z.src.b.x;
@@ -533,4 +624,23 @@ export function mobSlam(sim: Sim, m: Mob, r: number, dmg: number) {
   const z = m.b.z + fz * m.radius;
   sim.emit(x, z, ['z', sim.id(), m.id, MOB_SLAM, x, m.b.y, z, 0, 0, r, 0, 0.1]);
   area(sim, m, -1, { knock: 14, launch: 7 }, dmg, x, m.b.y, z, r);
+}
+
+/** A shard thrown high. The ring on the ground shows where it will land, and when. */
+export function mobLob(sim: Sim, m: Mob, x: number, z: number, dmg: number) {
+  addZone(sim, m, -1, MOB_LOB, { dmg, slow: 1.5, knock: 4 }, 1, x, z, { r: 3.2, delay: LOB_DELAY, ttl: 0.05 });
+}
+
+/** A wide swing across everything in front. */
+export function mobSweep(sim: Sim, m: Mob, dmg: number) {
+  const fx = Math.sin(m.yaw);
+  const fz = Math.cos(m.yaw);
+  for (const u of [...sim.players.values()]) {
+    const dx = u.b.x - m.b.x;
+    const dz = u.b.z - m.b.z;
+    const d = Math.hypot(dx, dz);
+    if (d > SWEEP_RANGE + u.radius || Math.abs(u.b.y - m.b.y) > 4.5) continue;
+    if (d < m.radius + 0.8 || (dx * fx + dz * fz) / d > Math.cos(SWEEP_ARC)) strike(sim, m, u, -1, { knock: 11, launch: 4 }, dmg, dx, dz);
+  }
+  sim.emit(m.b.x, m.b.z, ['p', MOB_SWEEP, m.b.x, m.b.y, m.b.z, SWEEP_RANGE]);
 }
