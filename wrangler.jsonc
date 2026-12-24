@@ -1,0 +1,11 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "wickwild-server",
+  "main": "server/worker.ts",
+  "compatibility_date": "2026-12-01",
+  "durable_objects": { "bindings": [{ "name": "REALM", "class_name": "Realm" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Realm"] }],
+  // Only the live site may connect. Separate several addresses with commas; empty allows any.
+  "vars": { "ALLOWED_ORIGINS": "https://wickwild-six.vercel.app" },
+  "observability": { "enabled": true }
+}

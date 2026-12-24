@@ -1,0 +1,204 @@
+// Keyboard, mouse and touch, reduced to one small state the game loop reads.
+
+export interface Actions {
+  key(code: string, e: KeyboardEvent): void;
+  /** true while a menu or text field should swallow game input */
+  busy(): boolean;
+  look(dx: number, dy: number): void;
+  zoom(d: number): void;
+  lock(on: boolean): void;
+}
+
+export class Input {
+  yaw = Math.PI;
+  pitch = 0.16;
+  touch = matchMedia('(pointer: coarse)').matches;
+  locked = false;
+  private down = new Set<string>();
+  private held = [false, false, false, false]; // four move slots
+  private pressed = new Map<number, number>(); // code -> time, a short buffer so early presses still count
+  private stick = { x: 0, y: 0 };
+  private touchJump = false;
+  private canLock = true;
+  private canvas: HTMLCanvasElement;
+  private act: Actions;
+  sens = Number(localStorage.getItem('ww.sens') ?? 1);
+
+  constructor(canvas: HTMLCanvasElement, act: Actions) {
+    this.canvas = canvas;
+    this.act = act;
+    addEventListener('keydown', (e) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (['Tab', 'Space', 'Quote', 'Slash'].includes(e.code)) e.preventDefault();
+      if (!e.repeat) act.key(e.code, e);
+      if (act.busy() || e.metaKey || e.ctrlKey) return;
+      if (!e.repeat) {
+        if (e.code === 'KeyQ') this.press(2);
+        if (e.code === 'KeyE') this.press(3);
+      }
+      this.down.add(e.code);
+    });
+    addEventListener('keyup', (e) => {
+      this.down.delete(e.code);
+      if (e.code === 'KeyQ') this.held[2] = false;
+      if (e.code === 'KeyE') this.held[3] = false;
+    });
+    addEventListener('blur', () => this.clear());
+
+    canvas.addEventListener('mousedown', (e) => {
+      if (this.touch || act.busy()) return;
+      if (!this.locked && this.canLock) {
+        this.grab();
+        return;
+      }
+      if (e.button === 0) this.press(0);
+      if (e.button === 2) this.press(1);
+    });
+    addEventListener('mouseup', (e) => {
+      if (e.button === 0) this.held[0] = false;
+      if (e.button === 2) this.held[1] = false;
+    });
+    canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+    addEventListener('mousemove', (e) => {
+      if (this.touch || act.busy()) return;
+      // Some embedded browsers refuse pointer lock; there, dragging looks around.
+      if (this.locked || (!this.canLock && e.buttons)) this.turn(e.movementX * 0.0024, e.movementY * 0.0021);
+    });
+    canvas.addEventListener('wheel', (e) => act.zoom(Math.sign(e.deltaY)), { passive: true });
+    document.addEventListener('pointerlockchange', () => {
+      this.locked = document.pointerLockElement === canvas;
+      if (!this.locked) this.clear();
+      act.lock(this.locked);
+    });
+    document.addEventListener('pointerlockerror', () => this.refused());
+    if (this.touch) this.bindTouch();
+  }
+
+  grab() {
+    if (this.touch || this.locked || !this.canLock) return;
+    try {
+      const p = this.canvas.requestPointerLock() as unknown as Promise<void> | undefined;
+      p?.catch?.((e: DOMException) => {
+        // SecurityError after a quick Esc is temporary; anything else means it is not allowed here.
+        if (e.name !== 'SecurityError') this.refused();
+      });
+    } catch {
+      this.refused();
+    }
+  }
+  /** Mouse capture is not allowed here, so fall back to dragging. */
+  private refused() {
+    this.canLock = false;
+    this.act.lock(true);
+  }
+  release() {
+    this.clear();
+    if (this.locked) document.exitPointerLock();
+  }
+  clear() {
+    this.down.clear();
+    this.held.fill(false);
+    this.stick.x = this.stick.y = 0;
+    this.touchJump = false;
+  }
+
+  private turn(dx: number, dy: number) {
+    this.yaw -= dx * this.sens;
+    this.pitch = Math.max(-1.1, Math.min(1.25, this.pitch + dy * this.sens));
+    this.act.look(dx, dy);
+  }
+
+  press(slot: number) {
+    this.held[slot] = true;
+    this.pressed.set(slot, performance.now());
+  }
+  unpress(slot: number) {
+    this.held[slot] = false;
+  }
+  /** One-shot casts such as the dodge, queued until the next step reads them. */
+  queue(code: number) {
+    this.pressed.set(code, performance.now());
+  }
+  wants(code: number) {
+    return !!this.held[code] || performance.now() - (this.pressed.get(code) ?? -1e9) < 260;
+  }
+  done(code: number) {
+    this.pressed.delete(code);
+  }
+
+  /** Movement in camera space: x right, y forward. */
+  move(): [number, number] {
+    const d = this.down;
+    const k = (a: string, b: string) => (d.has(a) || d.has(b) ? 1 : 0);
+    let x = k('KeyD', 'ArrowRight') - k('KeyA', 'ArrowLeft') + this.stick.x;
+    let y = k('KeyW', 'ArrowUp') - k('KeyS', 'ArrowDown') + this.stick.y;
+    const l = Math.hypot(x, y);
+    if (l > 1) {
+      x /= l;
+      y /= l;
+    }
+    return [x, y];
+  }
+  jump() {
+    return this.down.has('Space') || this.touchJump;
+  }
+
+  private bindTouch() {
+    const pad = document.getElementById('stick')!;
+    const nub = pad.firstElementChild as HTMLElement;
+    let padId = -1;
+    const set = (t: Touch) => {
+      const r = pad.getBoundingClientRect();
+      const m = r.width / 2;
+      let x = (t.clientX - r.left - m) / m;
+      let y = (t.clientY - r.top - m) / m;
+      const l = Math.hypot(x, y);
+      if (l > 1) {
+        x /= l;
+        y /= l;
+      }
+      this.stick = { x, y: -y };
+      nub.style.transform = `translate(${x * m * 0.6}px, ${y * m * 0.6}px)`;
+    };
+    pad.addEventListener('touchstart', (e) => {
+      e.preventDefault();
+      padId = e.changedTouches[0].identifier;
+      set(e.changedTouches[0]);
+    });
+    pad.addEventListener('touchmove', (e) => {
+      e.preventDefault();
+      for (const t of e.changedTouches) if (t.identifier === padId) set(t);
+    });
+    const up = () => {
+      this.stick = { x: 0, y: 0 };
+      nub.style.transform = '';
+    };
+    pad.addEventListener('touchend', up);
+    pad.addEventListener('touchcancel', up);
+
+    let lookId = -1;
+    let lx = 0;
+    let ly = 0;
+    this.canvas.addEventListener('touchstart', (e) => {
+      const t = e.changedTouches[0];
+      lookId = t.identifier;
+      lx = t.clientX;
+      ly = t.clientY;
+    }, { passive: true });
+    this.canvas.addEventListener('touchmove', (e) => {
+      for (const t of e.changedTouches) {
+        if (t.identifier !== lookId) continue;
+        this.turn((t.clientX - lx) * 0.0062, (t.clientY - ly) * 0.005);
+        lx = t.clientX;
+        ly = t.clientY;
+      }
+    }, { passive: true });
+
+    const jump = document.getElementById('tjump')!;
+    jump.addEventListener('touchstart', (e) => {
+      e.preventDefault();
+      this.touchJump = true;
+    });
+    for (const ev of ['touchend', 'touchcancel']) jump.addEventListener(ev, () => (this.touchJump = false));
+  }
+}

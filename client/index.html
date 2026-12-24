@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+    <title>Wickwild</title>
+    <meta name="description" content="A multiplayer elemental brawler in an endless generated wild. Master five elements, found a guild, hold the beacons." />
+    <meta name="theme-color" content="#171228" />
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+  </head>
+  <body>
+    <canvas id="view" aria-label="Game view"></canvas>
+    <div id="numbers" aria-hidden="true"></div>
+    <div id="hud" hidden></div>
+    <div id="touch" hidden>
+      <div id="stick"><i></i></div>
+      <div id="tpad"><button id="tjump">Jump</button></div>
+    </div>
+    <div id="panel" hidden></div>
+    <div id="title"></div>
+    <noscript>Wickwild needs JavaScript and WebGL.</noscript>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,20 @@
+import bark from './bark.ts';
+import cloth from './cloth.ts';
+import dirt from './dirt.ts';
+import type { Surface } from './kit.ts';
+import litter from './litter.ts';
+import masonry from './masonry.ts';
+import mire from './mire.ts';
+import pavers from './pavers.ts';
+import planks from './planks.ts';
+import ripple from './ripple.ts';
+import rock from './rock.ts';
+import sand from './sand.ts';
+import snow from './snow.ts';
+import turf from './turf.ts';
+
+/** Every painted surface, in the order the shaders number them. */
+export const SURFACES: Surface[] = [turf, litter, sand, snow, mire, dirt, rock, bark, planks, masonry, pavers, cloth, ripple];
+
+export const LAYER = { turf: 0, litter: 1, sand: 2, snow: 3, mire: 4, dirt: 5, rock: 6, bark: 7, planks: 8, masonry: 9, pavers: 10, cloth: 11, ripple: 12 } as const;
+export type LayerName = keyof typeof LAYER;

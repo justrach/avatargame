@@ -1,0 +1,174 @@
+import { DurableObject } from 'cloudflare:workers';
+import { realmSeed, WorldGen } from '../shared/world.ts';
+import { Sim, type Session } from './sim.ts';
+import type { GuildRec, PlayerRec, Store } from './store.ts';
+
+interface Env {
+  REALM: DurableObjectNamespace<Realm>;
+  /** Comma-separated site origins allowed to connect. Empty allows any. */
+  ALLOWED_ORIGINS?: string;
+}
+
+const TICK_MS = 1000 / 30;
+const SAVE_EVERY = 30;
+const MSGS_PER_SEC = 90;
+
+class SqlStore implements Store {
+  private sql: SqlStorage;
+  constructor(sql: SqlStorage) {
+    this.sql = sql;
+    sql.exec(`
+      CREATE TABLE IF NOT EXISTS players (
+        pid TEXT PRIMARY KEY, token TEXT UNIQUE NOT NULL, name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+        gid TEXT NOT NULL DEFAULT '', kills INTEGER NOT NULL DEFAULT 0, lvl INTEGER NOT NULL DEFAULT 1, data TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS players_gid ON players (gid);
+      CREATE TABLE IF NOT EXISTS guilds (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS beacons (key TEXT PRIMARY KEY, gid TEXT NOT NULL);
+    `);
+  }
+  // gid lives in its own column so an offline member can be removed without rewriting data.
+  private rec = (r: Record<string, SqlStorageValue>): PlayerRec => ({ ...JSON.parse(r.data as string), gid: r.gid as string });
+
+  byToken(hash: string) {
+    const [r] = this.sql.exec('SELECT gid, data FROM players WHERE token = ?', hash).toArray();
+    return r ? this.rec(r) : null;
+  }
+  create(p: PlayerRec, hash: string) {
+    this.sql.exec('INSERT INTO players (pid, token, name, gid, kills, lvl, data) VALUES (?, ?, ?, ?, ?, ?, ?)', p.pid, hash, p.name, p.gid, p.kills, p.lvl, JSON.stringify(p));
+  }
+  save(p: PlayerRec) {
+    this.sql.exec('UPDATE players SET gid = ?, kills = ?, lvl = ?, data = ? WHERE pid = ?', p.gid, p.kills, p.lvl, JSON.stringify(p), p.pid);
+  }
+  nameTaken(name: string) {
+    return this.sql.exec('SELECT 1 FROM players WHERE name = ?', name).toArray().length > 0;
+  }
+  members(gid: string) {
+    return this.sql.exec('SELECT gid, data FROM players WHERE gid = ?', gid).toArray().map(this.rec);
+  }
+  setGuild(pid: string, gid: string) {
+    this.sql.exec('UPDATE players SET gid = ? WHERE pid = ?', gid, pid);
+  }
+  top(n: number) {
+    return this.sql.exec('SELECT gid, data FROM players ORDER BY kills DESC, lvl DESC LIMIT ?', n).toArray().map(this.rec);
+  }
+  guilds() {
+    return this.sql.exec('SELECT data FROM guilds').toArray().map((r) => JSON.parse(r.data as string) as GuildRec);
+  }
+  saveGuild(g: GuildRec) {
+    this.sql.exec('INSERT OR REPLACE INTO guilds (id, data) VALUES (?, ?)', g.id, JSON.stringify(g));
+  }
+  dropGuild(id: string) {
+    this.sql.exec('DELETE FROM guilds WHERE id = ?', id);
+  }
+  beacons() {
+    return this.sql.exec('SELECT key, gid FROM beacons').toArray() as { key: string; gid: string }[];
+  }
+  saveBeacon(key: string, gid: string) {
+    if (gid) this.sql.exec('INSERT OR REPLACE INTO beacons (key, gid) VALUES (?, ?)', key, gid);
+    else this.sql.exec('DELETE FROM beacons WHERE key = ?', key);
+  }
+}
+
+/** One Durable Object per realm: a single live world everyone in it shares. */
+export class Realm extends DurableObject<Env> {
+  private sim: Sim | null = null;
+  private store: SqlStore;
+  private timer: ReturnType<typeof setInterval> | null = null;
+  private last = 0;
+  private saveIn = SAVE_EVERY;
+  private sessions = new Set<Session>();
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    this.store = new SqlStore(ctx.storage.sql);
+  }
+
+  async fetch(req: Request): Promise<Response> {
+    const url = new URL(req.url);
+    const realm = url.searchParams.get('realm')!;
+    if (url.pathname === '/status') return Response.json({ realm, online: this.sim?.players.size ?? 0 });
+
+    this.sim ??= new Sim(new WorldGen(realmSeed(realm), 900), this.store, realm);
+    const sim = this.sim;
+    const { 0: client, 1: server } = new WebSocketPair();
+    server.accept();
+    const s = sim.connect({ send: (d) => server.send(d), close: (c, r) => server.close(c, r) });
+    this.sessions.add(s);
+
+    let windowStart = 0;
+    let count = 0;
+    server.addEventListener('message', (e) => {
+      const now = Date.now();
+      if (now - windowStart > 1000) {
+        windowStart = now;
+        count = 0;
+      }
+      if (++count > MSGS_PER_SEC) return server.close(1008, 'too many messages');
+      if (typeof e.data === 'string') void sim.message(s, e.data).catch((err) => console.error('message failed', err));
+    });
+    const gone = () => {
+      if (!this.sessions.delete(s)) return;
+      sim.disconnect(s);
+      if (!this.sessions.size) this.sleep();
+    };
+    server.addEventListener('close', gone);
+    server.addEventListener('error', gone);
+    this.wake();
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  private wake() {
+    if (this.timer) return;
+    this.last = Date.now();
+    this.timer = setInterval(() => this.loop(), TICK_MS);
+  }
+
+  /** Nobody is here: save, stop the clock, and let Cloudflare evict (and stop billing) us. */
+  private sleep() {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+    this.sim?.saveAll();
+    this.sim = null;
+  }
+
+  private loop() {
+    const now = Date.now();
+    const dt = Math.min(0.1, (now - this.last) / 1000);
+    this.last = now;
+    if (dt <= 0 || !this.sim) return;
+    try {
+      this.sim.tick(dt);
+      this.saveIn -= dt;
+      if (this.saveIn <= 0) {
+        this.saveIn = SAVE_EVERY;
+        this.sim.saveAll();
+      }
+    } catch (err) {
+      console.error('tick failed', err);
+    }
+  }
+}
+
+const cors = { 'Access-Control-Allow-Origin': '*' };
+
+export default {
+  async fetch(req, env) {
+    const url = new URL(req.url);
+    if (url.pathname !== '/ws' && url.pathname !== '/status') return new Response('Wickwild world server is up.\n', { headers: cors });
+
+    const realm = url.searchParams.get('realm') ?? 'main';
+    if (!/^[a-z0-9-]{1,24}$/.test(realm)) return new Response('Bad realm name', { status: 400, headers: cors });
+    url.searchParams.set('realm', realm);
+    const stub = env.REALM.get(env.REALM.idFromName(realm));
+
+    if (url.pathname === '/status') {
+      const r = await stub.fetch(url.toString());
+      return new Response(r.body, { headers: { ...cors, 'content-type': 'application/json' } });
+    }
+    if (req.headers.get('Upgrade') !== 'websocket') return new Response('Expected a WebSocket', { status: 426 });
+    const allowed = (env.ALLOWED_ORIGINS ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+    if (allowed.length && !allowed.includes(req.headers.get('Origin') ?? '')) return new Response('Origin not allowed', { status: 403 });
+    return stub.fetch(new Request(url.toString(), req));
+  },
+} satisfies ExportedHandler<Env>;
