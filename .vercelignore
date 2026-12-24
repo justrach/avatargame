@@ -4,6 +4,7 @@ dist
 .vercel
 .env*
 !.env.example
+.dev.vars*
 .claude
 codedb.snapshot
 *.log

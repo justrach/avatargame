@@ -5,7 +5,14 @@
   "compatibility_date": "2026-12-01",
   "durable_objects": { "bindings": [{ "name": "REALM", "class_name": "Realm" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Realm"] }],
-  // Only the live site may connect. Separate several addresses with commas; empty allows any.
-  "vars": { "ALLOWED_ORIGINS": "https://wickwild-six.vercel.app" },
+  "vars": {
+    // Only the live site may connect. Separate several addresses with commas; empty allows any.
+    "ALLOWED_ORIGINS": "https://wickwild-six.vercel.app",
+    // Where signed-in players are checked and saved. Not a secret: the site is built with the same address.
+    "CONVEX_SITE_URL": "https://flexible-kiwi-283.convex.site"
+  },
+  // Shared with Convex. Set it once with `npx wrangler secret put WORLD_SECRET`; deploys stop without it.
+  // Local dev reads it, and any override of the vars above, from .env.local.
+  "secrets": { "required": ["WORLD_SECRET"] },
   "observability": { "enabled": true }
 }

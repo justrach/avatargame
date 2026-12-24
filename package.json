@@ -7,10 +7,12 @@
     "dev": "vite",
     "dev:server": "wrangler dev --port 8787",
     "build": "vite build",
-    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.worker.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.worker.json && tsc --noEmit -p convex/tsconfig.json",
     "test": "vitest run",
     "bots": "node scripts/bots.ts",
-    "deploy:server": "wrangler deploy"
+    "deploy:server": "wrangler deploy",
+    "deploy:convex": "convex dev --once",
+    "check:accounts": "node --env-file=.env.local scripts/account-check.ts"
   },
   "dependencies": {
     "@convex-dev/better-auth": "^0.13.1",

@@ -38,6 +38,8 @@ export interface Store {
   dropGuild(id: string): void;
   beacons(): { key: string; gid: string }[];
   saveBeacon(key: string, gid: string): void;
+  /** File a saved player under a different key. The old key stops working. */
+  rekey(pid: string, hash: string): void;
 }
 
 /** Used by tests and by the in-browser practice world. */
@@ -87,5 +89,9 @@ export class MemoryStore implements Store {
   saveBeacon(key: string, gid: string) {
     if (gid) this.beaconMap.set(key, gid);
     else this.beaconMap.delete(key);
+  }
+  rekey(pid: string, hash: string) {
+    for (const [k, v] of this.tokens) if (v === pid) this.tokens.delete(k);
+    this.tokens.set(hash, pid);
   }
 }
