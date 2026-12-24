@@ -3,8 +3,9 @@ import { MIN_SECRET, REALM_RE, signTicket, TICKET_SECONDS } from '../shared/acco
 import { internalMutation, mutation, type MutationCtx } from './_generated/server';
 import { currentUser } from './auth.ts';
 
-/** More unspent tickets than this for one account means something is looping. */
-const MAX_LIVE = 8;
+// A page that keeps losing its connection asks for a new ticket on each try, about eleven in the
+// first minute. More unspent tickets than that for one account means something else is looping.
+const MAX_LIVE = 12;
 
 async function issueTo(ctx: MutationCtx, userId: string, realm: string) {
   if (!REALM_RE.test(realm)) throw new ConvexError('Bad realm name.');

@@ -19,6 +19,7 @@ import { setDetail } from './detail.ts';
 import { FarLand } from './far.ts';
 import { Fx } from './fx.ts';
 import { wind } from './geo.ts';
+import * as account from './account.ts';
 import { Input } from './input.ts';
 import { WorldMap } from './map.ts';
 import { connect, practice, realmName, SERVER, type Link } from './net.ts';
@@ -264,6 +265,7 @@ const ui: Ui = new Ui(
     special: (c) => input.queue(c),
     element: pickElement,
     use: () => send({ t: 'use' }),
+    account: account.strip,
   },
   matchMedia('(pointer: coarse)').matches,
 );
@@ -342,6 +344,8 @@ const loadSave = (): Save | null => {
     return null;
   }
 };
+/** What the title screen offers: the signed-in account's Wick if there is one, else this browser's guest. */
+const titleSave = () => account.titleSave(loadSave());
 let hello: { name: string; el: number; look: Look } | null = null;
 let retry = 0;
 let fatal = '';
@@ -352,8 +356,19 @@ async function start(o: { name: string; el: number; look: Look; practice: boolea
   solo = o.practice;
   link?.close();
   link = null;
+  // A signed-in player joins with a ticket from their account. It is fetched while the socket opens.
+  const pass = solo ? null : account.pass(loadSave());
+  pass?.catch(() => {});
   const ev = {
-    open: () => send({ t: 'hello', v: PROTOCOL, name: o.name, el: o.el, look: o.look, token: solo ? undefined : loadSave()?.token }),
+    open: async () => {
+      let p: account.Pass | null;
+      try {
+        p = await pass;
+      } catch {
+        return noPass();
+      }
+      send({ t: 'hello', v: PROTOCOL, name: o.name, el: o.el, look: o.look, token: solo ? undefined : p ? p.token : loadSave()?.token, ticket: p?.ticket, claim: p?.claim });
+    },
     message: onMessage,
     closed: onClosed,
   };
@@ -365,6 +380,14 @@ async function start(o: { name: string; el: number; look: Look; practice: boolea
       ui.titleError('The practice world did not load. Check your connection and try again.');
     }
   } else link = connect(realmName(), ev);
+}
+
+/** Signed in, but the account service gave no ticket. Never fall back to joining as someone else. */
+function noPass() {
+  link?.close();
+  if (playing) return onClosed();
+  link = null;
+  ui.titleError('Your account could not be reached. Check your connection and try again.');
 }
 
 function onClosed() {
@@ -380,7 +403,7 @@ function leave(msg: string) {
   playing = false;
   input.release();
   document.getElementById('hud')!.hidden = true;
-  ui.title(loadSave(), msg);
+  ui.title(titleSave(), msg);
 }
 
 function reset() {
@@ -412,7 +435,7 @@ function onMessage(m: ServerMsg) {
       epochOff = m.epoch - Date.now();
       ui.roster = new Map(m.roster.map((r) => [r.id, r]));
       setBeacons(m.beacons);
-      if (!solo) {
+      if (!solo && !account.joined({ name: ui.roster.get(m.id)!.name, el: hello!.el, look: hello!.look }, saveKey)) {
         const old = loadSave();
         const mine = ui.roster.get(m.id)!;
         const token = m.token ?? old?.token;
@@ -1121,7 +1144,9 @@ function hud(dt: number) {
 
 const savedQ = localStorage.getItem('ww.quality');
 setLevel(savedQ && savedQ in LEVELS ? savedQ : input.touch ? 'medium' : 'high');
-ui.title(loadSave());
+ui.title(titleSave());
+// Signing in or out changes what the title screen offers, unless a join is already under way.
+account.init(() => playing || link !== null ? false : (ui.title(titleSave()), true));
 requestAnimationFrame(frame);
 
 if (import.meta.env.DEV)

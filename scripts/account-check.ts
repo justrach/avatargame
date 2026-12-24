@@ -134,6 +134,11 @@ async function main() {
   // ---- a signed-in session, without Google
   const who = run('testing:signInAs', { email: EMAIL, name: `Check ${tag}` });
   users.push(who.userId);
+  // What the page does when Google sends the browser back: trade the one-time code for the session.
+  const trade = () => fetch(`${SITE}/api/auth/cross-domain/one-time-token/verify`, { method: 'POST', headers: { 'content-type': 'application/json', 'better-auth-cookie': '' }, body: JSON.stringify({ token: who.ott }) });
+  const traded = await trade();
+  check('the one-time code from a finished sign-in becomes a session the page can keep', traded.status === 200 && (traded.headers.get('set-better-auth-cookie') ?? '').includes('session_token'));
+  check('that code works once', (await trade()).status === 400);
   const tok = (await (await fetch(`${SITE}/api/auth/convex/token`, { headers: { authorization: `Bearer ${who.sessionToken}` } })).json()) as any;
   const jwt: string = tok?.token ?? '';
   check('a session can get a token for Convex', jwt.split('.').length === 3);

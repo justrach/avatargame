@@ -55,6 +55,16 @@ svg.ic { width: 1em; height: 1em; display: block; fill: currentColor; }
 #title .msg { margin: 12px 0 0; color: #a02a18; font-weight: 700; }
 #title .foot { margin: 14px 2px 0; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; }
 #title .foot input { width: 9.5em; background: transparent; border: 0; border-bottom: 2px solid var(--paper); padding: 2px; font-weight: 700; user-select: text; }
+/* Sign-in sits off the sheet, on the dark: it is optional, and the sheet is for playing. The height is held so the card does not jump when the answer arrives. */
+.acct { margin: 14px 2px 0; min-height: 44px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.acct .line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.acct.in .line { flex-basis: 100%; }
+.acct .btn.small { background: var(--paper); color: var(--ink); }
+.acct .btn.small:hover:not(:disabled) { background: #fff6dc; }
+.acct p { flex: 1 1 11em; margin: 0; font-size: 15px; line-height: 1.25; text-wrap: pretty; }
+/* The paper-cut edge on buttons would trim the underline off a link this small. */
+.acct p .btn { padding: 0; font-size: 15px; clip-path: none; }
+.acct b { font-weight: 700; }
 
 /* --------------------------------------------------------------- hud */
 #hud { position: fixed; inset: 0; pointer-events: none; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); text-shadow: 0 1px 0 #17122899, 0 0 6px #17122880; }
