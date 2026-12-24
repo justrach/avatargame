@@ -387,7 +387,7 @@ function noPass() {
   link?.close();
   if (playing) return onClosed();
   link = null;
-  ui.titleError('Your account could not be reached. Check your connection and try again.');
+  ui.titleError('Your account could not be reached. Try again, or sign out to play as a guest.');
 }
 
 function onClosed() {

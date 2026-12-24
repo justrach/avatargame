@@ -62,6 +62,9 @@ function maybeSignedIn() {
   }
 }
 
+/** A slow answer counts as no answer, so nobody is left watching a join that never finishes. */
+const within = <T>(ms: number, p: Promise<T>) => Promise.race([p, new Promise<never>((_, no) => setTimeout(() => no(new Error('timed out')), ms))]);
+
 function set(next: State) {
   state = next;
   busy = false;
@@ -138,8 +141,8 @@ export function init(redraw: () => void) {
   notify = redraw;
   draw();
   if (!configured) return settle();
-  // If the first look takes this long, stop holding up anyone who has pressed play.
-  setTimeout(settle, 6000);
+  // If the first look takes this long, stop holding up anyone who has pressed play: they go in as the guest the form offered.
+  setTimeout(settle, 4000);
   void (async () => {
     try {
       cloud = (await import('./account-cloud.ts')).openCloud(CLOUD_URL, SITE_URL);
@@ -180,7 +183,7 @@ export async function pass(g: GuestSave | null): Promise<Pass | null> {
   // Signed in with a guest here but no account character, and the offer to move them was
   // never on screen (play was pressed too early): go in as that guest, and offer next time.
   if (!state.wick && g && !offered && !declined) return null;
-  const ticket = await cloud.ticket(realmName());
+  const ticket = await within(8000, cloud.ticket(realmName()));
   const claim = !state.wick && g !== null && offered;
   lastPass = claim ? { ticket, claim, token: g.token } : { ticket };
   return lastPass;
