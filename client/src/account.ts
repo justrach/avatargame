@@ -36,12 +36,14 @@ export const strip: HTMLElement | null = SERVER === null ? null : h('div', { cla
 
 let state: State = configured ? { k: 'wait' } : { k: 'out', on: false };
 let cloud: Cloud | null = null;
-let notify: () => boolean = () => true;
+let notify = () => {};
 let guest: GuestSave | null = null;
 /** The player was shown the offer to move their guest in, and has not turned it down. */
 let offered = false;
 let declined = false;
 let lastPass: Pass | null = null;
+/** What the title form was last built from. */
+let shown = '';
 let busy = false;
 let googleOn = false;
 let settle = () => {};
@@ -66,10 +68,19 @@ function set(next: State) {
   changed();
 }
 
-/** Redraw the title screen. If a join is under way it says no, and we ask again shortly. */
+/** The character the title form should offer right now. */
+function offer(): Saved | null {
+  if (state.k !== 'in') return guest;
+  if (state.wick) return { ...state.wick, cloud: true };
+  // Marked as the account's already, so the title screen does not also offer to delete them.
+  return guest && !declined ? { ...guest, cloud: true } : null;
+}
+
 function changed() {
   draw();
-  if (!notify()) setTimeout(changed, 600);
+  // The form is rebuilt only when it would offer someone else. Otherwise a slow answer
+  // from the account service would wipe a name the player is halfway through typing.
+  if (JSON.stringify(offer()) !== shown) notify();
 }
 
 function draw() {
@@ -122,8 +133,8 @@ async function signOut() {
   set({ k: 'out', on: googleOn });
 }
 
-/** Start finding out who is here. `redraw` re-renders the title screen and returns false if now is a bad time. */
-export function init(redraw: () => boolean) {
+/** Start finding out who is here. `redraw` is called whenever the title form should offer someone else. */
+export function init(redraw: () => void) {
   notify = redraw;
   draw();
   if (!configured) return settle();
@@ -150,13 +161,11 @@ export function init(redraw: () => boolean) {
 /** What the title screen should offer, given the guest character saved in this browser (if any). */
 export function titleSave(g: GuestSave | null): Saved | null {
   guest = g;
-  offered = false;
+  const o = offer();
+  offered = state.k === 'in' && !state.wick && g !== null && !declined;
+  shown = JSON.stringify(o);
   draw();
-  if (state.k !== 'in') return g;
-  if (state.wick) return { ...state.wick, cloud: true };
-  offered = g !== null && !declined;
-  // Marked as the account's already, so the title screen does not also offer to delete them.
-  return offered ? { ...g!, cloud: true } : null;
+  return o;
 }
 
 /**

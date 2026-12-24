@@ -1145,8 +1145,8 @@ function hud(dt: number) {
 const savedQ = localStorage.getItem('ww.quality');
 setLevel(savedQ && savedQ in LEVELS ? savedQ : input.touch ? 'medium' : 'high');
 ui.title(titleSave());
-// Signing in or out changes what the title screen offers, unless a join is already under way.
-account.init(() => playing || link !== null ? false : (ui.title(titleSave()), true));
+// Signing in or out changes what the title screen offers. Mid-join it is left alone; leaving the world redraws it anyway.
+account.init(() => void (playing || link || ui.title(titleSave())));
 requestAnimationFrame(frame);
 
 if (import.meta.env.DEV)
