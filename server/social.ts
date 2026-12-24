@@ -142,7 +142,7 @@ export class Social {
       sim.broadcast({ t: 'kill', a: killer.rec.name, b: p.rec.name, id: killer.id, vid: p.id, streak: killer.streak });
       sim.pushRoster(killer);
     }
-    sim.send(p, { t: 'died', by: killer ? killer.rec.name : by.kind === 'mob' ? `${by.def.name === 'Nightmaw' ? 'the' : 'a'} ${by.def.name}` : 'the wild', wait: RESPAWN });
+    sim.send(p, { t: 'died', by: killer ? killer.rec.name : by.kind === 'mob' ? `${by.def.boss ? 'the' : /^[AEIOU]/.test(by.def.name) ? 'an' : 'a'} ${by.def.name}` : 'the wild', wait: RESPAWN });
     sim.pushProgress(p);
     sim.pushRoster(p);
   }

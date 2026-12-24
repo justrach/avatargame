@@ -1,6 +1,6 @@
 import type { Cmd } from './physics.ts';
 
-export const PROTOCOL = 1;
+export const PROTOCOL = 2;
 export const VIEW_RADIUS = 150;
 export const DAY_SECONDS = 720;
 export const MAX_PLAYERS = 60;
@@ -29,7 +29,7 @@ export function unpackCmd(w: unknown): Cmd | null {
   const [seq, mx, mz, yaw, btn, cast, ay, ap, ad] = w as WireCmd;
   if (Math.abs(mx) > 127 || Math.abs(mz) > 127 || Math.abs(yaw) > 1e5 || Math.abs(ay) > 1e5) return null;
   return {
-    seq: seq | 0, mx: mx / 127, mz: mz / 127, yaw: yaw / 1000, btn: btn & 255, cast: cast & 7,
+    seq: seq | 0, mx: mx / 127, mz: mz / 127, yaw: yaw / 1000, btn: btn & 255, cast: cast & 15,
     ay: ay / 1000, ap: Math.max(-1.5, Math.min(1.5, ap / 1000)), ad: Math.max(0, Math.min(200, ad / 10)),
   };
 }
@@ -47,9 +47,15 @@ export const F_OVERGLOW = 256;
 export const F_SAFE = 512;
 export const F_ROOT = 1024;
 export const F_SLOW = 2048;
+export const F_MARK = 4096; // branded
+export const F_HIDE = 8192; // a creature lying buried
+export const F_BRACE = 16384; // braced for a counter
 
 /** [id, x, y, z, yaw, hp%, element, flags] */
 export type PlayerRow = [number, number, number, number, number, number, number, number];
+/** Where a slot's cooldown sits in MeState.cd. */
+export const cdAt = (slot: number) => (slot < 4 ? slot : slot + 1);
+
 /** [id, kind, x, y, z, yaw, hp%, flags, rank] */
 export type MobRow = [number, number, number, number, number, number, number, number, number];
 
@@ -65,8 +71,8 @@ export interface MeState {
   gl: number;
   sp: number;
   lk: number;
-  /** remaining cooldowns: four slots of the current element, then dodge */
-  cd: [number, number, number, number, number];
+  /** remaining cooldowns: the first four slots of the current element, the dodge, then the fifth and sixth slots */
+  cd: [number, number, number, number, number, number, number];
   /** seconds of Overglow left */
   og: number;
 }
@@ -148,8 +154,12 @@ export interface BeaconView {
 // k  death         [k, victim, killer]
 // r  reaction      [r, target, reaction]
 // a  creature act  [a, mob, code]
-// b  blink         [b, unit, x, y, z, x, y, z]
+// b  blink         [b, unit, x, y, z, x, y, z, element?]
 // o  overglow      [o, player]
+// n  beam          [n, unit, move, x, y, z, ttl]        where it ends this pulse
+// t  tether        [t, id, from, to, move, ttl]
+// p  pop           [p, move, x, y, z, radius]           a move's second strike going off
+// u  ended early   [u, id]                              a zone, trap or tether
 export type Ev = [string, ...number[]];
 
 export type ServerMsg =

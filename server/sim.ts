@@ -1,13 +1,14 @@
 import { newBody, stepBody, STEP, type Body, type Cmd, type Mods, type Wall } from '../shared/physics.ts';
 import {
-  CAST_DODGE, CAST_ULT, dmgMulAt, FOCUS_REGEN, GALE, MAX_FOCUS, MAX_LEVEL, maxHpAt, TIDE, xpToNext,
+  BRACE_SPEED, CAST_DODGE, CAST_ULT, CHANNEL_SPEED, dmgMulAt, FOCUS_REGEN, GALE, MAX_FOCUS, MAX_LEVEL, maxHpAt, MOVES, SLOT_LEVELS, slotOf, TIDE, xpToNext,
 } from '../shared/moves.ts';
 import {
-  CLOAKS, F_BURN, F_DEAD, F_GLIDE, F_GROUND, F_OVERGLOW, F_ROOT, F_SAFE, F_SHIELD, F_SLOW, F_SOAK, F_STUN, F_SWIM,
+  CLOAKS, F_BRACE, F_BURN, F_DEAD, F_GLIDE, F_GROUND, F_HIDE, F_MARK, F_OVERGLOW, F_ROOT, F_SAFE, F_SHIELD, F_SLOW, F_SOAK, F_STUN, F_SWIM,
   HATS, MAX_PLAYERS, PROTOCOL, unpackCmd, VIEW_RADIUS,
   type Ev, type Look, type MeState, type RosterEntry, type ServerMsg,
 } from '../shared/protocol.ts';
 import { HEARTH_Y, inHearth, WorldGen } from '../shared/world.ts';
+import { steer, type Tether, type Trap } from './arts.ts';
 import { castMove, dodge, overglow, tickCombat, tickStatus, type Shot, type Zone } from './combat.ts';
 import { Gloam, type Mob } from './gloam.ts';
 import { Social, type Duel } from './social.ts';
@@ -35,11 +36,20 @@ export interface Status {
   iframe: number;
   overglow: number;
   rx: number;
+  /** branded until this time, by this unit */
+  mark: number;
+  markSrc: number;
+  /** a creature lying buried */
+  hide: number;
+  /** braced: the next hit before this time is thrown back */
+  counter: number;
+  /** holding a beam until this time */
+  chan: number;
 }
 
 export const newStatus = (): Status => ({
   burn: 0, burnDps: 0, burnSrc: 0, burnTick: 0, soak: 0, slow: 0, root: 0, stun: 0, ccFree: 0,
-  shield: 0, shieldEnd: 0, haste: 0, iframe: 0, overglow: 0, rx: 0,
+  shield: 0, shieldEnd: 0, haste: 0, iframe: 0, overglow: 0, rx: 0, mark: 0, markSrc: 0, hide: 0, counter: 0, chan: 0,
 });
 
 export interface Unit {
@@ -111,6 +121,8 @@ export class Sim {
   mobs = new Map<number, Mob>();
   shots = new Map<number, Shot>();
   zones = new Map<number, Zone>();
+  tethers = new Map<number, Tether>();
+  traps = new Map<number, Trap>();
   walls: (Wall & { id: number; ends: number })[] = [];
   gloam: Gloam;
   social: Social;
@@ -312,6 +324,7 @@ export class Sim {
     if (r.lvl >= MAX_LEVEL) return;
     r.xp += Math.round(amount);
     let up = false;
+    const from = r.lvl;
     while (r.lvl < MAX_LEVEL && r.xp >= xpToNext(r.lvl)) {
       r.xp -= xpToNext(r.lvl);
       r.lvl++;
@@ -321,6 +334,10 @@ export class Sim {
       p.maxHp = maxHpAt(r.lvl);
       if (!p.dead) p.hp = p.maxHp;
       this.toast(p, `Level ${r.lvl}`, 'big');
+      // Some levels open one more move in every element.
+      SLOT_LEVELS.forEach((at, slot) => {
+        if (at > from && at <= r.lvl) this.toast(p, `New move: ${MOVES[r.el][slot].name}. Every element has one waiting.`, 'good');
+      });
       this.pushRoster(p);
     }
     this.pushProgress(p);
@@ -348,6 +365,8 @@ export class Sim {
     if (s.haste > n) speed *= 1.3;
     if (s.shieldEnd > n && s.shield > 0) speed *= 0.85;
     if (s.overglow > n) speed *= 1.12;
+    if (s.chan > n) speed *= CHANNEL_SPEED;
+    if (s.counter > n) speed *= BRACE_SPEED;
     const locked = s.stun > n || s.root > n || p.duel?.phase === 'count';
     return { speed, locked, tide: p.rec.el === TIDE, gale: p.rec.el === GALE };
   }
@@ -377,8 +396,9 @@ export class Sim {
       p.recallAt = 0;
       if (c.cast === CAST_ULT) overglow(this, p);
       else if (c.cast === CAST_DODGE) dodge(this, p, c, m);
-      else castMove(this, p, c.cast - 1, c);
+      else castMove(this, p, slotOf(c.cast), c);
     }
+    steer(p, c);
     p.yaw = c.yaw;
     stepBody(p.b, c, m, this.gen, this.walls, STEP);
   }
@@ -434,7 +454,8 @@ export class Sim {
     const s = u.st;
     return (u.b.ground ? F_GROUND : 0) | (u.b.glide ? F_GLIDE : 0) | (u.b.swim ? F_SWIM : 0) | (u.dead ? F_DEAD : 0)
       | (s.burn > n ? F_BURN : 0) | (s.soak > n ? F_SOAK : 0) | (s.stun > n ? F_STUN : 0) | (s.root > n ? F_ROOT : 0) | (s.slow > n ? F_SLOW : 0)
-      | (s.shield > 0 && s.shieldEnd > n ? F_SHIELD : 0) | (s.overglow > n ? F_OVERGLOW : 0);
+      | (s.shield > 0 && s.shieldEnd > n ? F_SHIELD : 0) | (s.overglow > n ? F_OVERGLOW : 0)
+      | (s.mark > n ? F_MARK : 0) | (s.hide > n ? F_HIDE : 0) | (s.counter > n ? F_BRACE : 0);
   }
 
   private flush() {
@@ -480,7 +501,7 @@ export class Sim {
       b: [r3(b.x), r3(b.y), r3(b.z), r3(b.vx), r3(b.vy), r3(b.vz), this.flags(p) | (inHearth(b.x, b.z) ? F_SAFE : 0)],
       hp: Math.ceil(p.hp), mh: p.maxHp, sh: p.st.shieldEnd > n ? Math.ceil(p.st.shield) : 0,
       fo: Math.floor(p.focus), gl: Math.floor(p.glow), sp: r3(m.speed), lk: m.locked ? 1 : 0,
-      cd: [cd(el + ':0'), cd(el + ':1'), cd(el + ':2'), cd(el + ':3'), cd('dodge')],
+      cd: [cd(el + ':0'), cd(el + ':1'), cd(el + ':2'), cd(el + ':3'), cd('dodge'), cd(el + ':4'), cd(el + ':5')],
       og: r2(Math.max(0, p.st.overglow - n)),
     };
   }
