@@ -3,8 +3,8 @@
 //   npm run bots -- 8 friends 60      realm "friends", stop after 60 seconds
 //   SERVER=wss://... npm run bots     against a deployed server
 //   ORIGIN=https://your-site ...      when that server only admits its own site (ALLOWED_ORIGINS)
-import { packCmd, PROTOCOL, type Snapshot } from '../shared/protocol.ts';
-import { MOVES } from '../shared/moves.ts';
+import { cdAt, packCmd, PROTOCOL, type Snapshot } from '../shared/protocol.ts';
+import { CAST_DODGE, CAST_ULT, castOf, MOVES, SLOT_LEVELS } from '../shared/moves.ts';
 import { RING } from '../shared/world.ts';
 
 const count = Number(process.argv[2] ?? 4);
@@ -21,6 +21,7 @@ function bot(i: number) {
   const name = `${NAMES[i % NAMES.length]} ${Math.floor(Math.random() * 900 + 100)}`;
   let seq = 0;
   let el = i % 5;
+  let lvl = 1;
   let me: Snapshot | null = null;
   let last = 0;
   let goal = { x: RING.x + (Math.random() - 0.5) * 24, z: RING.z + (Math.random() - 0.5) * 24 };
@@ -41,7 +42,10 @@ function bot(i: number) {
       me = m;
     } else if (m.t === 'err') console.log(name, m.m);
     else if (m.t === 'kill' && m.a === name) stats.kills++;
-    else if (m.t === 'prog') el = m.p.el;
+    else if (m.t === 'prog') {
+      el = m.p.el;
+      lvl = m.p.lvl;
+    }
     else if (m.t === 'duelask') setTimeout(() => ws.send(JSON.stringify({ t: 'duel', op: 'yes', id: m.id })), 800);
     else if (m.t === 'invite') setTimeout(() => ws.send(JSON.stringify({ t: 'guild', op: 'join', id: m.id })), 800);
   };
@@ -68,11 +72,12 @@ function bot(i: number) {
       mx = (dx / d) * close + (dz / d) * strafe * 0.8;
       mz = (dz / d) * close - (dx / d) * strafe * 0.8;
       if (d < 22 && Math.random() < 0.2) {
-        const ready = [0, 1, 2, 3].filter((s) => me!.me.cd[s] <= 0 && me!.me.fo >= MOVES[el][s].cost);
-        if (ready.length) cast = ready[Math.floor(Math.random() * ready.length)] + 1;
+        // The fifth and sixth moves open as a bot levels up from its wins, the same as for anyone else.
+        const ready = MOVES[el].map((_, s) => s).filter((s) => lvl >= SLOT_LEVELS[s] && me!.me.cd[cdAt(s)] <= 0 && me!.me.fo >= MOVES[el][s].cost);
+        if (ready.length) cast = castOf(ready[Math.floor(Math.random() * ready.length)]);
       }
-      if (me.me.gl >= 100) cast = 5;
-      else if (Math.random() < 0.01) cast = 6;
+      if (me.me.gl >= 100) cast = CAST_ULT;
+      else if (Math.random() < 0.01) cast = CAST_DODGE;
     } else if (Math.hypot(mx, mz) < 3) goal = { x: RING.x + (Math.random() - 0.5) * 26, z: RING.z + (Math.random() - 0.5) * 26 };
     const l = Math.max(1, Math.hypot(mx, mz));
     const c = [0, 1].map((k) => packCmd({ seq: ++seq, mx: mx / l, mz: mz / l, yaw: f ? ay : Math.atan2(mx, mz), btn: Math.random() < 0.02 ? 1 : 0, cast: k ? 0 : cast, ay, ap, ad }));
