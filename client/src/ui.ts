@@ -80,12 +80,16 @@ export interface UiHooks {
   special(code: number): void;
   element(el: number): void;
   use(): void;
+  /** The sign-in strip from account.ts, shown under the title form. Null where there are no accounts. */
+  account: HTMLElement | null;
 }
 
 export interface Saved {
   name: string;
   el: number;
   look: Look;
+  /** Kept on a signed-in account rather than behind a key in this browser. */
+  cloud?: boolean;
 }
 
 const KEYS = ['Left', 'Right', 'Q', 'E', 'C', 'V'];
@@ -223,12 +227,13 @@ export class Ui {
         err,
         h('div', { class: 'go', style: 'margin-top:8px' },
           online && h('button', { class: 'btn quiet', type: 'button', onclick: () => go(true) }, 'Practise alone'),
-          saved && fresh)),
+          saved && !saved.cloud && fresh)),
     );
     root.replaceChildren(h('div', { class: 'card' },
       h('h1', {}, 'Wickwild'),
       h('p', { class: 'lede' }, 'Carry a light into an endless wild. Master five elements, found a guild, and settle it in the Ring.'),
       form,
+      this.hooks.account,
       h('div', { class: 'foot' }, online ? 'Realm' : 'No world server is set up yet, so this is a solo world.', online && realm, online && h('span', {}, 'Share a name for a private world.')),
     ));
     pick(el);

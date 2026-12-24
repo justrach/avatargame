@@ -174,7 +174,8 @@ export type ServerMsg =
   | { t: 'pong'; c: number };
 
 export type ClientMsg =
-  | { t: 'hello'; v: number; token?: string; name: string; el: number; look: Look }
+  // `ticket` joins as a signed-in account (see shared/account.ts). With `claim`, `token` names a guest to move into it.
+  | { t: 'hello'; v: number; token?: string; name: string; el: number; look: Look; ticket?: string; claim?: boolean }
   | { t: 'i'; c: WireCmd[] }
   | { t: 'el'; e: number }
   | { t: 'use' }

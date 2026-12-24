@@ -4,6 +4,7 @@ dist
 .vercel
 .env*
 !.env.example
+.dev.vars*
 codedb.snapshot
 *.log
 .DS_Store

@@ -18,6 +18,10 @@ npm run bots -- 6      # optional sparring partners
 Open a second browser profile to play against yourself. `?realm=friends` gives you
 a separate private world.
 
+That is enough to play as a guest. For accounts, copy `.env.example` to `.env.local`
+in the project root and fill it in. The site, the world server and the Convex
+command line all read that one file. See [Accounts](#accounts).
+
 ## How it fits together
 
 | Folder | What it does |
@@ -25,13 +29,17 @@ a separate private world.
 | `shared/` | Terrain, moves, physics and the wire format, used by both sides |
 | `server/` | The authoritative simulation, plus a Cloudflare Worker that hosts it |
 | `client/` | Three.js renderer, input, interface and sound |
+| `convex/` | Accounts: sign-in, and the copy of each signed-in character that follows them between devices |
 | `scripts/bots.ts` | Sparring partners, also used as a load test |
+| `scripts/account-check.ts` | Proves sign-in, tickets and saving against the real Convex deployment |
 
 - One realm is one Durable Object. It holds everyone in that world in memory, runs
   30 steps a second, and saves to its own SQLite database.
 - Terrain is computed from the realm's name on every machine, so it is never sent.
 - The server decides all hits, damage and movement. The client only predicts.
 - "Practise alone" runs the same simulation inside the browser tab.
+- Signing in is optional. Guests are kept by the realm alone. A signed-in character
+  is also copied to Convex, so it is there on any device.
 
 ## Put it online
 
@@ -62,12 +70,118 @@ players are not guaranteed to land on the same instance, which a shared world ne
 
 `VITE_SERVER_URL` is read when the site is built. After changing it, deploy again.
 
+## Accounts
+
+Sign-in runs on Convex with Better Auth and Google. The world server never takes a
+browser's word for who it is:
+
+1. The page signs in and asks Convex for a join ticket. A ticket names one account
+   and one realm, is signed, lasts 60 seconds and works once.
+2. The page sends the ticket in its first message to the world server.
+3. The world server hands the ticket to Convex, along with a secret only the two
+   of them hold. Convex answers with the account and its saved character.
+4. The world server saves that character back to Convex when the player leaves and
+   every few seconds while they play, and keeps trying if Convex does not answer.
+
+A message with no ticket is a guest, whatever else it claims.
+
+### Set it up
+
+Everything below is done once. `.env.local` needs `CONVEX_DEPLOY_KEY` first.
+
+1. Send the functions to Convex.
+
+   ```bash
+   npm run deploy:convex
+   ```
+
+2. Make two secrets on Convex, and tell it where the game is served.
+
+   ```bash
+   openssl rand -base64 32 | npx convex env set BETTER_AUTH_SECRET
+   openssl rand -hex 32 | npx convex env set WORLD_SECRET
+   npx convex env set SITE_URL https://wickwild-six.vercel.app
+   npx convex env set TRUSTED_ORIGINS http://localhost:5173
+   ```
+
+   `SITE_URL` is the one address sign-in returns people to in production.
+   `TRUSTED_ORIGINS` lists any others, separated by commas. A Vercel preview
+   address cannot sign in unless it is listed there.
+
+3. Give the world server the same `WORLD_SECRET`. A deploy stops without it.
+
+   ```bash
+   npx convex env get WORLD_SECRET | npx wrangler secret put WORLD_SECRET
+   npm run deploy:server
+   ```
+
+   For local play, put the same value in `.env.local` as `WORLD_SECRET=`.
+   `CONVEX_SITE_URL` in `wrangler.jsonc` must be your deployment's `.convex.site` address.
+
+4. Tell the site where Convex is, then deploy it again.
+
+   ```bash
+   npx vercel env add VITE_CONVEX_URL production        # https://flexible-kiwi-283.convex.cloud
+   npx vercel env add VITE_CONVEX_SITE_URL production   # https://flexible-kiwi-283.convex.site
+   npx vercel --prod
+   ```
+
+5. Switch on Google. Until this is done the button on the title screen is greyed
+   out and says so, and everyone plays as a guest.
+
+   In the [Google Cloud console](https://console.cloud.google.com/apis/credentials),
+   pick or make a project. If it asks, fill in the consent screen first (Google Auth
+   Platform, then Branding: app name and your email; Audience: External). Then go to
+   APIs & Services, Credentials, Create credentials, OAuth client ID, and choose
+   the type **Web application**.
+
+   - Authorised JavaScript origins:
+     - `https://wickwild-six.vercel.app`
+     - `http://localhost:5173`
+   - Authorised redirect URIs, exactly this and nothing else:
+     - `https://flexible-kiwi-283.convex.site/api/auth/callback/google`
+
+   Google then shows a client ID and a client secret. Each command asks for its
+   value, so the secret stays out of your shell history:
+
+   ```bash
+   npx convex env set GOOGLE_CLIENT_ID
+   npx convex env set GOOGLE_CLIENT_SECRET
+   ```
+
+   Nothing needs deploying again. Reload the game and the button works. While the
+   consent screen is in Testing, only the test users listed under Audience can
+   sign in. Publish it there to let anyone in.
+
+### Check it
+
+```bash
+npm run check:accounts                                # Convex only
+SERVER=ws://localhost:8787 npm run check:accounts     # and a running world server
+```
+
+It makes test users without Google, tries forged, expired, reused and wrong-realm
+tickets, saves and loads a character, moves a guest into an account, then removes
+everything it made.
+
+### Where each setting lives
+
+| Setting | Where | Secret |
+| --- | --- | --- |
+| `VITE_SERVER_URL`, `VITE_CONVEX_URL`, `VITE_CONVEX_SITE_URL` | Vercel, and `.env.local` | No |
+| `ALLOWED_ORIGINS`, `CONVEX_SITE_URL` | `wrangler.jsonc` | No |
+| `WORLD_SECRET` | Cloudflare (`wrangler secret put`), Convex, and `.env.local` | Yes |
+| `BETTER_AUTH_SECRET`, `GOOGLE_CLIENT_SECRET` | Convex | Yes |
+| `GOOGLE_CLIENT_ID`, `SITE_URL`, `TRUSTED_ORIGINS` | Convex | No |
+| `CONVEX_DEPLOY_KEY` | `.env.local` only | Yes |
+
 ## Limits to know about
 
 - 60 players per realm. More people means more realms.
-- Guilds, levels and beacons belong to one realm.
-- Players are guests. Their key lives in that browser, so clearing site data loses
-  the character.
+- Guilds, levels and beacons belong to one realm. An account has one character in each realm.
+- A guest's key lives in that browser, so clearing site data loses the character.
+  Signing in keeps it, and offers to bring along a guest character already in that browser.
+- A signed-in character's guild membership is saved, but the guild itself still lives in its realm.
 - Chat has rate limits and a personal mute. There is no filter and no reporting.
 
 ## Checks

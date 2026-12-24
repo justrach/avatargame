@@ -1,9 +1,10 @@
 import { DurableObject } from 'cloudflare:workers';
 import { realmSeed, WorldGen } from '../shared/world.ts';
+import { Cloud, sqlLedger, type CloudEnv } from './cloud.ts';
 import { Sim, type Session } from './sim.ts';
 import type { GuildRec, PlayerRec, Store } from './store.ts';
 
-interface Env {
+interface Env extends CloudEnv {
   REALM: DurableObjectNamespace<Realm>;
   /** Comma-separated site origins allowed to connect. Empty allows any. */
   ALLOWED_ORIGINS?: string;
@@ -73,12 +74,16 @@ class SqlStore implements Store {
     if (gid) this.sql.exec('INSERT OR REPLACE INTO beacons (key, gid) VALUES (?, ?)', key, gid);
     else this.sql.exec('DELETE FROM beacons WHERE key = ?', key);
   }
+  rekey(pid: string, hash: string) {
+    this.sql.exec('UPDATE players SET token = ? WHERE pid = ?', hash, pid);
+  }
 }
 
 /** One Durable Object per realm: a single live world everyone in it shares. */
 export class Realm extends DurableObject<Env> {
   private sim: Sim | null = null;
   private store: SqlStore;
+  private cloud: Cloud;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private last = 0;
   private due = 0;
@@ -88,6 +93,13 @@ export class Realm extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.store = new SqlStore(ctx.storage.sql);
+    // Signed-in players: checked with Convex on the way in, saved to it on the way out. An alarm
+    // carries each save, so one still goes out after everyone has left and this object has slept.
+    this.cloud = new Cloud(env, this.store, sqlLedger(ctx.storage.sql), (ms) => void ctx.storage.setAlarm(Date.now() + ms));
+  }
+
+  async alarm() {
+    await this.cloud.flush();
   }
 
   async fetch(req: Request): Promise<Response> {
@@ -95,7 +107,7 @@ export class Realm extends DurableObject<Env> {
     const realm = url.searchParams.get('realm')!;
     if (url.pathname === '/status') return Response.json({ realm, online: this.sim?.players.size ?? 0 });
 
-    this.sim ??= new Sim(new WorldGen(realmSeed(realm), 900), this.store, realm);
+    this.sim ??= new Sim(new WorldGen(realmSeed(realm), 900), this.cloud.store, realm);
     const sim = this.sim;
     const { 0: client, 1: server } = new WebSocketPair();
     server.accept();
@@ -109,8 +121,9 @@ export class Realm extends DurableObject<Env> {
       allowance = Math.min(MSG_BURST, allowance + ((now - link.heard) / 1000) * MSGS_PER_SEC) - 1;
       link.heard = now;
       if (allowance < 0) return server.close(1008, 'too many messages');
-      if (typeof e.data === 'string') void sim.message(s, e.data).catch((err) => console.error('message failed', err));
-      else sim.binary(s, new Uint8Array(e.data));
+      if (typeof e.data !== 'string') return sim.binary(s, new Uint8Array(e.data));
+      // A hello carrying a ticket is a signed-in player; everything else is the simulation's to read.
+      if (!this.cloud.hello(sim, s, e.data, realm)) void sim.message(s, e.data).catch((err) => console.error('message failed', err));
     });
     const gone = () => {
       if (!this.sessions.delete(s)) return;
