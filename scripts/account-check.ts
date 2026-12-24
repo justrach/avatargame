@@ -116,6 +116,15 @@ async function saved(userId: string, want: (c: any) => boolean) {
 }
 
 const users: string[] = [];
+/** Each test user's address and one-time code, so both are gone at the end even if a check throws. */
+const made: { email: string; ott: string }[] = [];
+/** Make a test user who has finished signing in. */
+function signIn(email: string, name: string): { userId: string; sessionToken: string; ott: string } {
+  const who = run('testing:signInAs', { email, name });
+  users.push(who.userId);
+  made.push({ email, ott: who.ott });
+  return who;
+}
 
 async function main() {
   console.log(`Convex: ${SITE}\n`);
@@ -132,8 +141,7 @@ async function main() {
   else check('with Google credentials, a Google sign-in starts', social.status === 200, `status ${social.status}`);
 
   // ---- a signed-in session, without Google
-  const who = run('testing:signInAs', { email: EMAIL, name: `Check ${tag}` });
-  users.push(who.userId);
+  const who = signIn(EMAIL, `Check ${tag}`);
   // What the page does when Google sends the browser back: trade the one-time code for the session.
   const trade = () => fetch(`${SITE}/api/auth/cross-domain/one-time-token/verify`, { method: 'POST', headers: { 'content-type': 'application/json', 'better-auth-cookie': '' }, body: JSON.stringify({ token: who.ott }) });
   const traded = await trade();
@@ -228,8 +236,7 @@ async function main() {
     await leave(second);
 
     // Moving a guest into an account.
-    const other = run('testing:signInAs', { email: `claim-${tag}@test.invalid`, name: `Claim ${tag}` });
-    users.push(other.userId);
+    const other = signIn(`claim-${tag}@test.invalid`, `Claim ${tag}`);
     const guest = await hello({}, `Stray ${tag}`);
     const key: string = guest.welcome?.token ?? '';
     await leave(guest);
@@ -250,7 +257,7 @@ try {
   console.error('FAIL  the check itself broke:', err);
 } finally {
   for (const userId of users) run('world:purge', { userId });
-  for (const email of [EMAIL, `claim-${tag}@test.invalid`]) run('testing:removeUser', { email });
+  for (const m of made) run('testing:removeUser', m);
   console.log('\nTest users and their data removed.');
 }
 console.log(failed ? `\n${failed} check(s) failed.` : '\nAll checks passed.');

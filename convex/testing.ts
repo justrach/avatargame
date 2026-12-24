@@ -25,12 +25,16 @@ export const signInAs = internalAction({
   },
 });
 
-/** Remove a test user and their sessions from the sign-in tables. Game data goes with world:purge. */
+/**
+ * Remove a test user and their sessions from the sign-in tables. Game data goes with world:purge.
+ * Pass the one-time code from signInAs as well, so one that was never used is not left behind.
+ */
 export const removeUser = internalAction({
-  args: { email: v.string() },
-  handler: async (ctx, { email }) => {
+  args: { email: v.string(), ott: v.optional(v.string()) },
+  handler: async (ctx, { email, ott }) => {
     if (!email.endsWith('@test.invalid')) throw new Error('Only @test.invalid users can be removed this way.');
     const { internalAdapter } = await createAuth(ctx).$context;
+    if (ott) await internalAdapter.deleteVerificationByIdentifier(`cross-domain-ott:${ott}`);
     const found = await internalAdapter.findUserByEmail(email);
     if (!found) return { removed: false };
     await internalAdapter.deleteUserSessions(found.user.id);
