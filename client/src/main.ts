@@ -4,7 +4,7 @@ import '@fontsource/alegreya-sans/latin-500.css';
 import '@fontsource/alegreya-sans/latin-700.css';
 import './style.css';
 import * as THREE from 'three';
-import { ACT_CALL, ACT_DAZE, ACT_ERUPT, ACT_NOVA, ACT_RUSH, ACT_SLAM, ACT_SWEEP, DUMMY, MENDMOTH, MOBS } from '../../shared/mobs.ts';
+import { ACT_CALL, ACT_DAZE, ACT_ERUPT, ACT_NOVA, ACT_RUSH, ACT_SLAM, ACT_SWEEP, DUMMY, MOBS } from '../../shared/mobs.ts';
 import {
   BRACE_SPEED, CAST_DODGE, CAST_ULT, castOf, CHANNEL_SPEED, DODGE, ELEMENTS, EMBER, flies, FOCUS_REGEN, GALE, MOB_LOB, MOB_SLAM, MOB_SPIT, moveAt, moveIndex,
   MOVES, OVERGLOW, REACTIONS, RECALL_LOCK, SLOT_LEVELS, slotOf, SLOTS, STONE, TIDE, VOLT,
@@ -12,7 +12,7 @@ import {
 import { clamp, lerp } from '../../shared/noise.ts';
 import { applyBlink, applyImpulse, BTN_JUMP, newBody, stepBody, STEP, type Body, type Cmd, type Mods } from '../../shared/physics.ts';
 import {
-  cdAt, F_BURN, F_DEAD, F_GLIDE, F_GROUND, F_HIDE, F_MARK, F_OVERGLOW, F_SAFE, F_SOAK, F_SWIM, GUILD_COLORS, packCmd, PROTOCOL,
+  cdAt, F_BRACE, F_BURN, F_DEAD, F_GLIDE, F_GROUND, F_HIDE, F_MARK, F_OVERGLOW, F_SAFE, F_SOAK, F_SWIM, GUILD_COLORS, packCmd, PROTOCOL,
   type BeaconView, type ClientMsg, type Ev, type Look, type MeState, type RosterEntry, type ServerMsg, type Snapshot, type WireCmd,
 } from '../../shared/protocol.ts';
 import { BIOMES, HEARTH_Y, inHearth, inRing, realmSeed, WorldGen, type Landmark } from '../../shared/world.ts';
@@ -163,7 +163,7 @@ const fx = new Fx(scene, gen, (id, out) => {
   const r = remotes.get(id);
   if (!r) return 0;
   out.copy(r.p);
-  return r.mob >= 0 ? MOBS[r.mob].height + (r.mob === MENDMOTH ? 0.9 : 0) : 1.9;
+  return r.mob >= 0 ? MOBS[r.mob].height : 1.9;
 });
 
 // ----------------------------------------------------------------- nameplates
@@ -1071,7 +1071,7 @@ function playFrame(dt: number) {
   const live = (flags & ~(F_GROUND | F_GLIDE | F_SWIM)) | (body.ground ? F_GROUND : 0) | (body.glide ? F_GLIDE : 0) | (body.swim ? F_SWIM : 0);
   myWick.root.position.copy(myPos);
   myWick.update(dt, { vx: body.vx, vy: body.vy, vz: body.vz, yaw: facing, flags: live }, time);
-  statusFx(live, myPos, dt, 1.9);
+  statusFx(myId, live, myPos, dt, 1.9);
   if (body.ground && Math.hypot(body.vx, body.vz) > 4) {
     stepDust += dt * Math.hypot(body.vx, body.vz);
     if (stepDust > 2.4) {
@@ -1114,10 +1114,11 @@ function playFrame(dt: number) {
 }
 let curDist = 6.4;
 
-function statusFx(flags: number, p: THREE.Vector3, dt: number, height: number) {
+function statusFx(id: number, flags: number, p: THREE.Vector3, dt: number, height: number) {
   if (flags & F_DEAD) return;
   const often = Math.random() < dt * 30;
-  if (flags & F_MARK) fx.brand(p.x, p.y + height, p.z, time);
+  if (flags & F_MARK) fx.brand(id, p.x, p.y + height, p.z);
+  if (flags & F_BRACE) fx.grit(p.x, p.y, p.z);
   if (flags & F_BURN && often) fx.embers(p.x, p.y, p.z);
   if (flags & F_SOAK && often) fx.drips(p.x, p.y, p.z);
   if (flags & F_OVERGLOW) fx.aura(p.x, p.y, p.z);
@@ -1139,7 +1140,7 @@ function drawRemote(r: Remote, rt: number, dt: number) {
   r.yaw += dy * Math.min(1, dt * 12);
   const speed = Math.hypot(r.v.x, r.v.z);
   const dist = distTo(r.p.x, r.p.z);
-  statusFx(r.flags, r.p, dt, heightOf(r.id));
+  statusFx(r.id, r.flags, r.p, dt, heightOf(r.id));
   if (r.wick) {
     r.wick.root.position.copy(r.p);
     r.wick.update(dt, { vx: r.v.x, vy: r.v.y, vz: r.v.z, yaw: c.yaw, flags: r.flags }, time);
@@ -1154,7 +1155,7 @@ function drawRemote(r: Remote, rt: number, dt: number) {
     r.cr!.root.rotation.y = r.yaw;
     r.cr!.update(dt, speed, r.flags, time);
     r.plate.set(r.mob === DUMMY ? '' : def.name, '', '#fff', r.hp, '#ff5fa2', r.hp < 100);
-    r.plate.sprite.position.set(r.p.x, r.p.y + def.height + (r.mob === MENDMOTH ? 1.6 : 0.7), r.p.z);
+    r.plate.sprite.position.set(r.p.x, r.p.y + def.height + 0.7, r.p.z);
     // Bosses have the bar at the top of the screen, and a name over something buried would give it away.
     r.plate.sprite.visible = dist < 40 && r.hp < 100 && !def.boss && !(r.flags & F_HIDE);
   }

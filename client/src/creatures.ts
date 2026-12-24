@@ -19,7 +19,7 @@ const DUSK = 0x4a2c63;
 // How far an Underlurk sits below the ground while it waits: only its spines and eye stalks show.
 const BURIED = 0.78;
 // How high a Mendmoth hangs in the air.
-const HOVER = 0.9;
+const HOVER = 0.6;
 
 const ring = (n: number, r: number, y: number, make: (a: number, x: number, z: number) => Part): Part[] =>
   Array.from({ length: n }, (_, i) => {
