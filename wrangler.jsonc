@@ -3,8 +3,16 @@
   "name": "wickwild-server",
   "main": "server/worker.ts",
   "compatibility_date": "2026-12-01",
-  "durable_objects": { "bindings": [{ "name": "REALM", "class_name": "Realm" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Realm"] }],
+  "durable_objects": {
+    "bindings": [
+      { "name": "REALM", "class_name": "Realm" },
+      { "name": "KINDLING", "class_name": "KindlingRoom" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Realm"] },
+    { "tag": "v2", "new_sqlite_classes": ["KindlingRoom"] }
+  ],
   "vars": {
     // Only the live site may connect. Separate several addresses with commas; empty allows any.
     "ALLOWED_ORIGINS": "https://wickwild-six.vercel.app",

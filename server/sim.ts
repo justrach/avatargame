@@ -4,7 +4,7 @@ import {
 } from '../shared/moves.ts';
 import {
   CLOAKS, F_BRACE, F_BURN, F_DEAD, F_GLIDE, F_GROUND, F_HIDE, F_MARK, F_OVERGLOW, F_ROOT, F_SAFE, F_SHIELD, F_SLOW, F_SOAK, F_STUN, F_SWIM,
-  HATS, MAX_PLAYERS, PROTOCOL, unpackCmd, VIEW_RADIUS,
+  HATS, MAX_PLAYERS, NAME_RE, PROTOCOL, unpackCmd, VIEW_RADIUS,
   type Ev, type Look, type MeState, type RosterEntry, type ServerMsg,
 } from '../shared/protocol.ts';
 import { HEARTH_Y, inHearth, WorldGen } from '../shared/world.ts';
@@ -104,7 +104,6 @@ const IDLE: Pick<Cmd, 'mx' | 'mz' | 'btn'> = { mx: 0, mz: 0, btn: 0 };
 const BACKLOG = 2;
 /** Reconnect within this long and you carry on where you were, not from the Hearth. */
 const RESUME_SECS = 45;
-const NAME_RE = /^[\p{L}\p{N}][\p{L}\p{N} _-]{1,15}$/u;
 const r2 = (n: number) => Math.round(n * 100) / 100;
 const r3 = (n: number) => Math.round(n * 1000) / 1000;
 

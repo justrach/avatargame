@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+    <title>The Kindling · Wickwild</title>
+    <meta name="description" content="Light the whole wild before anyone else does. A seven-minute map game for up to 24, no account needed." />
+    <meta name="theme-color" content="#171228" />
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+  </head>
+  <body class="kd">
+    <canvas id="board" aria-hidden="true"></canvas>
+    <canvas id="marks" aria-label="Map of the wild. Tap to push your light towards a place."></canvas>
+    <div id="kd"></div>
+    <div id="title"></div>
+    <noscript>The Kindling needs JavaScript and WebGL.</noscript>
+    <script type="module" src="/src/kindling/main.ts"></script>
+  </body>
+</html>

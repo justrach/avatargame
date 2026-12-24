@@ -18,6 +18,8 @@ npm run bots -- 6      # optional sparring partners
 Open a second browser profile to play against yourself. `?realm=friends` gives you
 a separate private world.
 
+The map game is at http://localhost:5173/kindling/. See [The Kindling](#the-kindling).
+
 That is enough to play as a guest. For accounts, copy `.env.example` to `.env.local`
 in the project root and fill it in. The site, the world server and the Convex
 command line all read that one file. See [Accounts](#accounts).
@@ -30,7 +32,10 @@ command line all read that one file. See [Accounts](#accounts).
 | `server/` | The authoritative simulation, plus a Cloudflare Worker that hosts it |
 | `client/` | Three.js renderer, input, interface and sound |
 | `convex/` | Accounts: sign-in, and the copy of each signed-in character that follows them between devices |
+| `client/kindling/`, `client/src/kindling/` | The map game: its own page, with its own small renderer |
 | `scripts/bots.ts` | Sparring partners, also used as a load test |
+| `scripts/kindling-run.ts` | Plays map rounds at full speed with no network, to check the balance |
+| `scripts/kindling-load.ts` | Fills a map room over real sockets and measures it |
 | `scripts/account-check.ts` | Proves sign-in, tickets and saving against the real Convex deployment |
 
 - One realm is one Durable Object. It holds everyone in that world in memory, runs
@@ -40,6 +45,34 @@ command line all read that one file. See [Accounts](#accounts).
 - "Practise alone" runs the same simulation inside the browser tab.
 - Signing in is optional. Guests are kept by the realm alone. A signed-in character
   is also copied to Convex, so it is there on any device.
+
+## The Kindling
+
+The same wild as a map, for up to 24. Everyone starts with a small patch of light and
+seven minutes to hold more ground than anyone else. Each round is fought over a new
+stretch of the realm's own terrain, with its real shrines, beacons and dens.
+
+Spreading takes no thought: light creeps outward by itself, and one tap pushes your
+whole border that way. What takes thought is
+
+- **when to spend.** Glow grows fastest at half full, and not at all when full.
+- **where to point.** The side facing your tap moves fastest, and terrain sets the pace.
+- **what to hold.** Beacons earn glow, shrines lend their element's gift, dens pay a bounty.
+- **what to cut.** Light that cannot be traced back to its Heart, a beacon or a shrine goes
+  out. Taking a Heart takes a third of its owner's glow.
+- **who to leave alone.** Truces last a minute, and none hold in the last one.
+
+Bots fill the empty seats. Someone who joins mid-round takes over a bot, and a bot minds
+the seat of anyone who drops out for 45 seconds. Nothing is saved between rounds.
+
+The rules are in `server/kindling.ts`, the numbers and wire format in `shared/kindling.ts`,
+and the bots in `server/kindlers.ts`. One room is one Durable Object, stepping 10 times a
+second. A room sends only the cells that changed hands, about 1 KB a second. Full rooms
+overflow into the next one. After changing a number, check that thinking still pays:
+
+```bash
+node scripts/kindling-run.ts 10
+```
 
 ## Put it online
 

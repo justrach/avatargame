@@ -55,6 +55,10 @@ svg.ic { width: 1em; height: 1em; display: block; fill: currentColor; }
 #title .msg { margin: 12px 0 0; color: #a02a18; font-weight: 700; }
 #title .foot { margin: 14px 2px 0; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; }
 #title .foot input { width: 9.5em; background: transparent; border: 0; border-bottom: 2px solid var(--paper); padding: 2px; font-weight: 700; user-select: text; }
+/* The other game. Off the sheet, because it is a different place to go. */
+.door { display: block; margin: 12px 0 0; padding: 12px 18px 14px; background: linear-gradient(100deg, #1f6b5c, #3a3f7a); color: var(--paper); text-decoration: none; clip-path: var(--cut); }
+.door:hover { filter: brightness(1.15); }
+.door b { display: block; font: 400 23px/1.1 var(--display); }
 /* Sign-in sits off the sheet, on the dark: it is optional, and the sheet is for playing. The height is held so the card does not jump when the answer arrives. */
 .acct { margin: 14px 2px 0; min-height: 44px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
 .acct .line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }

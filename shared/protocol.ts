@@ -9,6 +9,9 @@ export const CLOAKS = [0x35406b, 0x7a2f45, 0x2f6b5a, 0x8a5a2b, 0x5b3a78, 0xc9b48
 export const HATS = 4;
 export const GUILD_COLORS = [0xe8504a, 0xf2a33a, 0xf4dc5c, 0x6cc26a, 0x3fb7a9, 0x4d8df0, 0x9a6bea, 0xe86fb0];
 
+/** 2 to 16 letters, numbers, spaces or dashes, starting with a letter or number. */
+export const NAME_RE = /^[\p{L}\p{N}][\p{L}\p{N} _-]{1,15}$/u;
+
 export interface Look {
   c: number; // cloak colour index
   h: number; // cap shape index

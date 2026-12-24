@@ -1,11 +1,14 @@
 import { DurableObject } from 'cloudflare:workers';
+import { BEATS } from '../shared/kindling.ts';
 import { realmSeed, WorldGen } from '../shared/world.ts';
 import { Cloud, sqlLedger, type CloudEnv } from './cloud.ts';
+import { Kindling, type Guest } from './kindling.ts';
 import { Sim, type Session } from './sim.ts';
 import type { GuildRec, PlayerRec, Store } from './store.ts';
 
 interface Env extends CloudEnv {
   REALM: DurableObjectNamespace<Realm>;
+  KINDLING: DurableObjectNamespace<KindlingRoom>;
   /** Comma-separated site origins allowed to connect. Empty allows any. */
   ALLOWED_ORIGINS?: string;
 }
@@ -16,6 +19,11 @@ const SAVE_EVERY = 30;
 // at once, so the allowance refills steadily and holds a deep reserve.
 const MSGS_PER_SEC = 80;
 const MSG_BURST = 400;
+// The map is played with taps, not a stream of movement, and steps ten times a second.
+const MAP_STEP_MS = 1000 / BEATS;
+const MAP_PER_SEC = 12;
+const MAP_BURST = 60;
+const MAP_LINGER_MS = 40000;
 /** A socket that has said nothing for this long is gone, even if nobody told us. Clients ping every second. */
 const SILENT_MS = 20000;
 
@@ -186,19 +194,93 @@ export class Realm extends DurableObject<Env> {
   }
 }
 
+/** One Durable Object per map room: rounds of the Kindling, one after another, while anyone is there. Nothing is kept. */
+export class KindlingRoom extends DurableObject<Env> {
+  private room: Kindling | null = null;
+  private links = new Map<Guest, { heard: number; close(): void }>();
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private due = 0;
+  private empty = 0;
+
+  async fetch(req: Request): Promise<Response> {
+    const url = new URL(req.url);
+    if (url.pathname === '/kindling/status') return Response.json({ online: this.links.size });
+    // Rounds start from the clock, so a room that has slept does not replay the same maps.
+    const room = (this.room ??= new Kindling(url.searchParams.get('realm')!, Math.floor(Date.now() / 1000)));
+    const { 0: client, 1: server } = new WebSocketPair();
+    server.accept();
+    const g = room.connect({ send: (d) => server.send(d), close: (c, r) => server.close(c, r) });
+    const link = { heard: Date.now(), close: () => server.close(1001, 'silent') };
+    this.links.set(g, link);
+    let allowance = MAP_BURST;
+    server.addEventListener('message', (e) => {
+      const now = Date.now();
+      allowance = Math.min(MAP_BURST, allowance + ((now - link.heard) / 1000) * MAP_PER_SEC) - 1;
+      link.heard = now;
+      if (allowance < 0) return server.close(1008, 'too many messages');
+      if (typeof e.data !== 'string' || e.data.length > 400) return;
+      try {
+        room.message(g, e.data);
+      } catch (err) {
+        console.error('map message failed', err);
+      }
+    });
+    const gone = () => {
+      if (!this.links.delete(g)) return;
+      room.disconnect(g);
+      this.empty = Date.now();
+    };
+    server.addEventListener('close', gone);
+    server.addEventListener('error', gone);
+    if (!this.timer) {
+      this.due = Date.now();
+      this.schedule();
+    }
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  /** Aims each step at its own moment, like Realm.schedule. */
+  private schedule() {
+    const now = Date.now();
+    this.due += MAP_STEP_MS;
+    if (this.due < now - 500) this.due = now + MAP_STEP_MS;
+    this.timer = setTimeout(() => {
+      this.loop();
+      if (this.timer) this.schedule();
+    }, Math.max(0, this.due - now));
+  }
+
+  private loop() {
+    const now = Date.now();
+    // Play on for a moment after the last person drops, in case they are on their way back.
+    if (!this.links.size && now - this.empty > MAP_LINGER_MS) {
+      this.timer = null;
+      this.room = null;
+      return;
+    }
+    try {
+      this.room!.step();
+    } catch (err) {
+      console.error('map step failed', err);
+    }
+    for (const link of this.links.values()) if (now - link.heard > SILENT_MS) link.close();
+  }
+}
+
 const cors = { 'Access-Control-Allow-Origin': '*' };
 
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
-    if (url.pathname !== '/ws' && url.pathname !== '/status') return new Response('Wickwild world server is up.\n', { headers: cors });
+    const map = url.pathname.startsWith('/kindling');
+    if (!['/ws', '/status', '/kindling', '/kindling/status'].includes(url.pathname)) return new Response('Wickwild world server is up.\n', { headers: cors });
 
     const realm = url.searchParams.get('realm') ?? 'main';
     if (!/^[a-z0-9-]{1,24}$/.test(realm)) return new Response('Bad realm name', { status: 400, headers: cors });
     url.searchParams.set('realm', realm);
-    const stub = env.REALM.get(env.REALM.idFromName(realm));
+    const stub = map ? env.KINDLING.get(env.KINDLING.idFromName(realm)) : env.REALM.get(env.REALM.idFromName(realm));
 
-    if (url.pathname === '/status') {
+    if (url.pathname.endsWith('/status')) {
       const r = await stub.fetch(url.toString());
       return new Response(r.body, { headers: { ...cors, 'content-type': 'application/json' } });
     }

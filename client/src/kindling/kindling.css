@@ -1,0 +1,139 @@
+/* The map screen. Colours, type and buttons come from style.css. */
+body.kd canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+#marks { touch-action: none; cursor: crosshair; }
+#marks.held { cursor: grabbing; }
+#kd { position: fixed; inset: 0; pointer-events: none; text-shadow: 0 1px 0 #17122899, 0 0 6px #17122880; --edge: 16px; }
+#kd > * { position: absolute; }
+/* Shade behind the clock and the controls, so names on the map do not run into them. */
+#kd { background: linear-gradient(#0d0a18cc 0, #0d0a1800 118px), linear-gradient(0deg, #0d0a18b0 0, #0d0a1800 190px); }
+#kd button { pointer-events: auto; }
+#kd .btn, #kd .sheet { text-shadow: none; }
+
+#kd .list { left: calc(var(--edge) + env(safe-area-inset-left)); top: calc(var(--edge) + env(safe-area-inset-top)); display: grid; gap: 2px; width: 216px; }
+#kd .row { display: grid; grid-template-columns: 24px 1fr auto; gap: 8px; align-items: center; background: #171228e0; color: var(--paper); padding: 4px 9px 4px 0; text-align: left; border-left: 6px solid var(--c); }
+#kd .row:hover { background: #3a3048; }
+#kd .row i { font: 400 15px/1 var(--display); text-align: right; opacity: 0.8; }
+#kd .row span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 700; }
+#kd .row.bot span { font-weight: 500; opacity: 0.88; }
+#kd .row em { font-style: normal; font-variant-numeric: tabular-nums; }
+#kd .row.you, #kd .row.you:hover { background: var(--lamp); color: var(--ink); text-shadow: none; }
+
+#kd .clock { left: 50%; top: calc(10px + env(safe-area-inset-top)); transform: translateX(-50%); text-align: center; white-space: nowrap; }
+#kd .clock b { display: block; font: 900 46px/0.95 var(--display); font-variant-numeric: tabular-nums; }
+#kd .clock b.late { color: #ff8a70; }
+#kd .clock span { font-size: 16px; }
+#kd .mid { left: 50%; top: calc(90px + env(safe-area-inset-top)); transform: translateX(-50%); width: min(480px, calc(100vw - 32px)); display: grid; justify-items: center; gap: 8px; }
+#kd .banner { background: #171228d8; padding: 12px 20px 14px; text-align: center; clip-path: var(--cut); }
+#kd .banner b { display: block; font: 900 30px/1 var(--display); }
+#kd .banner .btn { display: block; margin: 10px auto 0; }
+#kd .chips { display: grid; gap: 4px; justify-items: center; }
+#kd .chip { background: #171228d0; border-left: 6px solid var(--c); padding: 4px 11px; display: flex; gap: 10px; align-items: center; }
+#kd .chip.ask { background: #1f5b4ef0; padding-right: 5px; }
+#kd .toasts { display: grid; gap: 4px; justify-items: center; }
+#kd .toast { font-size: 16px; }
+
+#kd .corner { right: calc(var(--edge) + env(safe-area-inset-right)); top: calc(var(--edge) + env(safe-area-inset-top)); display: flex; gap: 6px; }
+
+#kd .dockk { left: 50%; bottom: calc(14px + env(safe-area-inset-bottom)); transform: translateX(-50%); width: min(620px, calc(100vw - 24px)); display: grid; gap: 7px; }
+#kd .spend { display: grid; grid-template-columns: auto repeat(5, 1fr); gap: 4px; align-items: center; }
+#kd .spend span { padding-right: 8px; }
+#kd .spend button { background: #171228f0; color: var(--paper); font: 400 18px/1 var(--display); padding: 9px 0 10px; }
+#kd .spend button:hover { background: #42364f; }
+#kd .spend button[aria-pressed='true'] { background: var(--paper); color: var(--ink); text-shadow: none; }
+#kd .lamp { position: relative; height: 34px; background: #171228f0; overflow: hidden; clip-path: polygon(0.4% 6%, 50% 0, 99.7% 5%, 100% 94%, 48% 100%, 0 95%); }
+#kd .lamp i { position: absolute; inset: 0; background: #b9822f; transform-origin: 0 50%; transform: scaleX(0); transition: transform 0.12s linear; }
+#kd .lamp.sweet i { background: var(--lamp); }
+#kd .lamp.full i { background: var(--coral); }
+/* Where glow grows fastest. */
+#kd .lamp u { position: absolute; left: 30%; width: 40%; top: 0; bottom: 0; border: solid #fffaf0; border-width: 0 2px; opacity: 0.75; }
+#kd .lamp b, #kd .lamp span { position: absolute; top: 0; bottom: 0; display: grid; place-items: center; font: 400 19px/1 var(--display); text-shadow: 0 1px 0 #171228, 0 0 5px #171228, 0 0 5px #171228; }
+#kd .lamp b { left: 13px; }
+#kd .lamp span { right: 13px; font-size: 17px; }
+#kd .acts { display: flex; gap: 6px; }
+#kd .acts .btn { padding: 0 14px; font-size: 17px; }
+#kd .art { position: relative; flex: 1; height: 48px; display: flex; align-items: center; gap: 10px; padding: 0 12px; background: #171228f0; color: #f4e8ccc0; overflow: hidden; text-align: left; }
+#kd .art.ready { color: var(--paper); background: color-mix(in srgb, var(--el) 46%, #171228); }
+#kd .art.aiming { outline: 3px solid var(--paper); outline-offset: -3px; }
+#kd .art > * { position: relative; }
+#kd .art > i { position: absolute; inset: 0; background: #0d0a1899; transform-origin: 100% 50%; }
+#kd .art .aic { font-size: 25px; color: var(--el); }
+#kd .art.ready .aic { color: #fffaf0; }
+#kd .art b { font: 400 20px/1 var(--display); }
+#kd .art kbd { font: 700 13px/1 var(--body); opacity: 0.85; margin-left: 9px; }
+#kd .art em { margin-left: auto; font: 900 23px/1 var(--display); }
+#kd .auto[aria-pressed='true'] { background: #1f6b5c; }
+
+#kd .tip { left: calc(var(--edge) + env(safe-area-inset-left)); bottom: calc(14px + env(safe-area-inset-bottom)); max-width: 250px; background: #171228c8; padding: 6px 11px; }
+#kd .card { right: calc(var(--edge) + env(safe-area-inset-right)); bottom: calc(14px + env(safe-area-inset-bottom)); width: 270px; background: var(--paper); color: var(--ink); padding: 14px 16px 16px; clip-path: var(--cut); text-shadow: none; pointer-events: auto; }
+#kd .card b { display: block; font: 900 26px/1 var(--display); border-left: 8px solid var(--c); padding-left: 9px; margin-right: 28px; }
+#kd .card p { margin: 7px 0 0; }
+#kd .card .btn { margin-top: 11px; }
+#kd .card .x { position: absolute; right: 8px; top: 6px; font: 700 26px/1 var(--body); width: 40px; height: 40px; }
+#kd .ping { right: calc(var(--edge) + env(safe-area-inset-right)); top: calc(58px + env(safe-area-inset-top)); font: 700 13px/1 var(--body); font-variant-numeric: tabular-nums; }
+
+#kd .over, #kd .help { inset: 0; display: grid; place-items: center; padding: 16px; pointer-events: auto; }
+#kd .over { pointer-events: none; }
+#kd .help { background: #17122899; }
+#kd .sheet { background: var(--paper); color: var(--ink); clip-path: var(--cut); padding: 22px 26px 24px; width: min(470px, 100%); max-height: 88vh; overflow: auto; touch-action: pan-y; }
+#kd .help .sheet { width: min(600px, 100%); }
+#kd .sheet h2 { font: 900 42px/0.95 var(--display); margin: 0 0 4px; overflow-wrap: anywhere; }
+#kd .sheet p { margin: 4px 0 12px; }
+#kd .sheet ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 3px; }
+#kd .sheet ol li { display: grid; grid-template-columns: 24px 1fr auto; gap: 8px; padding: 5px 9px 5px 0; border-left: 8px solid var(--c); background: #fffaf0; }
+#kd .sheet ol li.you { background: var(--lamp); font-weight: 700; }
+#kd .sheet ol i { font: 400 17px/1.3 var(--display); text-align: right; }
+#kd .sheet ol em { font-style: normal; font-variant-numeric: tabular-nums; }
+#kd .sheet .next { margin: 13px 0 0; font: 400 20px/1 var(--display); }
+#kd .help ul { margin: 10px 0 14px; padding: 0; list-style: none; display: grid; gap: 8px; }
+#kd .help b { font: 400 18px/1.2 var(--display); }
+
+/* Not wide enough for the hint to sit beside the controls, so it goes above them. */
+@media (max-width: 1180px) {
+  #kd .tip { bottom: calc(168px + env(safe-area-inset-bottom)); }
+  #kd .card { bottom: calc(168px + env(safe-area-inset-bottom)); }
+}
+
+/* The start sheet uses the 3D title's layout, over a live map. */
+body.kd #title { background: linear-gradient(90deg, #171228ee 0, #171228c0 30%, #17122820 62%); }
+body.kd #title h1 { font-size: clamp(56px, 8vw, 104px); }
+body.kd #title .gift { margin: 10px 0 0; min-height: 6.2em; }
+body.kd #title .gift b { font: 400 20px/1 var(--display); }
+body.kd #title .foot a { color: inherit; }
+
+@media (max-width: 760px) {
+  body.kd #title { background: linear-gradient(0deg, #171228f2 0, #171228b8 60%, #17122830); }
+  #kd { --edge: 10px; }
+  #kd .list { width: 136px; }
+  /* Three leaders and yourself are enough on a phone. */
+  #kd .row { padding: 3px 7px 3px 0; gap: 5px; font-size: 14px; grid-template-columns: 18px 1fr auto; }
+  #kd .row:nth-child(n + 4):not(.you) { display: none; }
+  #kd .corner { flex-direction: column; align-items: stretch; gap: 4px; }
+  #kd .corner .btn { padding: 8px 10px 9px; font-size: 15px; }
+  /* Between the list and the buttons, which are not the same width. */
+  #kd .clock { left: calc(50% + 28px); }
+  #kd .clock b { font-size: 36px; }
+  #kd .clock span { font-size: 13px; display: block; white-space: normal; width: 116px; line-height: 1.15; }
+  #kd .mid { top: calc(134px + env(safe-area-inset-top)); }
+  #kd .banner b { font-size: 25px; }
+  #kd .tip { display: none; }
+  #kd .card { left: 12px; right: 12px; width: auto; bottom: calc(156px + env(safe-area-inset-bottom)); }
+  #kd .spend { grid-template-columns: repeat(5, 1fr); }
+  #kd .spend span { display: none; }
+  #kd .spend button { padding: 12px 0 13px; }
+  #kd .art kbd { display: none; }
+  #kd .ping { top: auto; bottom: calc(154px + env(safe-area-inset-bottom)); }
+}
+@media (max-height: 480px) {
+  #kd .row:nth-child(n + 4):not(.you) { display: none; }
+  #kd .clock b { font-size: 32px; }
+  #kd .mid { top: calc(62px + env(safe-area-inset-top)); }
+  #kd .dockk { grid-template-columns: 1fr 1.2fr; }
+  #kd .lamp { order: 3; grid-column: 1 / -1; height: 26px; }
+  #kd .spend span { display: none; }
+  #kd .spend { grid-template-columns: repeat(5, 1fr); }
+  #kd .art { height: 40px; }
+  body.kd #title .gift { min-height: 0; }
+}
+@media (hover: none) {
+  #kd .art kbd { display: none; }
+}

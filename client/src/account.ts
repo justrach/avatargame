@@ -1,6 +1,7 @@
 import type { Cloud } from './account-cloud.ts';
+import { h } from './dom.ts';
 import { realmName, SERVER } from './net.ts';
-import { h, type Saved } from './ui.ts';
+import type { Saved } from './ui.ts';
 
 // Accounts on the title screen. A guest's character lives behind a key in this browser.
 // A signed-in player's lives in the database and follows them to any device. This file
