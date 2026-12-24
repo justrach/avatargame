@@ -122,7 +122,7 @@ export class Places {
     const post = build([
       { g: cyl(0.08, 0.13, 3, 5), c: WOOD, p: [0, 1.5, 0], m: 'planks' },
       { g: cyl(0.05, 0.05, 0.9, 4), c: WOOD, p: [0.35, 2.95, 0], r: [0, 0, Math.PI / 2], m: 'planks' },
-      { g: cone(0.36, 0.2, 6), c: 0x2a2233, p: [0.72, 2.8, 0] },
+      { g: cone(0.36, 0.2, 6), c: 0x2a2233, p: [0.72, 2.8, 0], m: 'iron' },
     ]);
     const n = 24;
     const posts = new THREE.InstancedMesh(post, solid, n);
@@ -228,7 +228,7 @@ export class Places {
         { g: cyl(2.2, 3, 0.8, 8), c: STONED, p: [0, 0.2, 0], j: 0.12, m: 'masonry' },
         { g: cyl(0.9, 1.5, 7, 7), c: STONEC, p: [0, 3.8, 0], j: 0.16, m: 'masonry' },
         { g: cyl(1.7, 1, 0.7, 8), c: STONED, p: [0, 7.5, 0], j: 0.1, m: 'masonry' },
-        ...[0, 1, 2, 3].map((i) => ({ g: cone(0.22, 1.4, 4), c: 0x3a2e3c, p: [Math.sin(i * 1.57) * 1.5, 8.3, Math.cos(i * 1.57) * 1.5], r: [Math.cos(i * 1.57) * 0.25, 0, -Math.sin(i * 1.57) * 0.25] }) as Part),
+        ...[0, 1, 2, 3].map((i) => ({ g: cone(0.22, 1.4, 4), c: 0x3a2e3c, p: [Math.sin(i * 1.57) * 1.5, 8.3, Math.cos(i * 1.57) * 1.5], r: [Math.cos(i * 1.57) * 0.25, 0, -Math.sin(i * 1.57) * 0.25], m: 'iron' }) as Part),
       ], 50));
       out.flame = new THREE.MeshBasicMaterial();
       const f = add(build([{ g: ico(0.9, 0), c: 0xffffff, s: [0.85, 1.3, 0.85] }]), out.flame);

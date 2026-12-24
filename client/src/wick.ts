@@ -14,14 +14,14 @@ const FRAME = 0x2a2233;
 const HAT_PARTS: Part[][] = [
   // tall folded cap
   [
-    { g: cyl(0.4, 0.46, 0.08, 6), c: FRAME, p: [0, 0.03, 0] },
+    { g: cyl(0.4, 0.46, 0.08, 6), c: FRAME, p: [0, 0.03, 0], m: 'iron' },
     { g: cone(0.36, 0.5, 6), c: 0xffffff, p: [0, 0.28, 0], j: 0.03, m: 'cloth' },
     { g: ico(0.07), c: 0xf2b33d, p: [0, 0.56, 0] },
   ],
   // broad disc
   [
     { g: cone(0.82, 0.3, 9), c: 0xffffff, p: [0, 0.13, 0], j: 0.03, m: 'cloth' },
-    { g: ico(0.08), c: FRAME, p: [0, 0.3, 0] },
+    { g: ico(0.08), c: FRAME, p: [0, 0.3, 0], m: 'iron' },
   ],
   // two-tier roof
   [
@@ -41,8 +41,8 @@ const cloakGeo = build([
   { g: cyl(0.3, 0.24, 0.16, 8), c: 0xd8cfc0, p: [0, 1.2, 0], m: 'cloth' },
 ], 2);
 const cageGeo = build([
-  { g: cyl(0.42, 0.36, 0.07, 6), c: FRAME, p: [0, -0.27, 0] },
-  ...[0, 1, 2, 3, 4, 5].map((i) => ({ g: cyl(0.022, 0.022, 0.52, 4), c: FRAME, p: [Math.sin((i / 6) * 6.283 + 0.0) * 0.375, 0, Math.cos((i / 6) * 6.283) * 0.375] }) as Part),
+  { g: cyl(0.42, 0.36, 0.07, 6), c: FRAME, p: [0, -0.27, 0], m: 'iron' },
+  ...[0, 1, 2, 3, 4, 5].map((i) => ({ g: cyl(0.022, 0.022, 0.52, 4), c: FRAME, p: [Math.sin((i / 6) * 6.283 + 0.0) * 0.375, 0, Math.cos((i / 6) * 6.283) * 0.375], m: 'iron' }) as Part),
 ], 3);
 const glassGeo = cyl(0.38, 0.34, 0.5, 6).toNonIndexed();
 glassGeo.computeVertexNormals();
@@ -52,6 +52,8 @@ const footGeo = box(0.2, 0.16, 0.32);
 const scarfGeo = box(0.26, 0.05, 0.34).translate(0, 0, -0.17);
 const slateGeo = build([{ g: box(0.62, 0.78, 0.12), c: 0xb98d56, j: 0.1, m: 'rock' }], 9);
 const slateMat = surfaced(new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true }));
+// One shared material: every lantern frame is the same hammered iron.
+const cageMat = surfaced(new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true }));
 const balloonGeo = new THREE.SphereGeometry(0.95, 10, 7).scale(1, 0.92, 1).toNonIndexed();
 balloonGeo.computeVertexNormals();
 const hatGeos = HAT_PARTS.map((p, i) => build(p, i + 20));
@@ -117,7 +119,7 @@ export class Wick {
       e.position.set(x, 0.0, 0.318);
       this.head.add(e);
     }
-    this.head.add(new THREE.Mesh(cageGeo, new THREE.MeshLambertMaterial({ vertexColors: true })), new THREE.Mesh(glassGeo, this.glass), this.hat);
+    this.head.add(new THREE.Mesh(cageGeo, cageMat), new THREE.Mesh(glassGeo, this.glass), this.hat);
     // Turn a flat pane, not a post, towards the front.
     this.head.children.slice(2, 4).forEach((m) => (m.rotation.y = Math.PI / 6));
 
