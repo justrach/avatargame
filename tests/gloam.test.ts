@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, test } from 'vitest';
 import {
-  ACT_BURY, ACT_CALL, ACT_CHARGE, ACT_DAZE, ACT_ERUPT, ACT_LOB, ACT_MEND, ACT_RUSH, ACT_SWEEP, CHARGE_WINDUP, ERUPT_WINDUP, GLASSHORN, GLOAMLING, KNOT,
+  ACT_BURY, ACT_CALL, ACT_CHARGE, ACT_DAZE, ACT_ERUPT, ACT_LOB, ACT_MEND, ACT_RUSH, ACT_SWEEP, CHARGE_WINDUP, ERUPT_RADIUS, ERUPT_WINDUP, GLASSHORN, GLOAMLING, KNOT,
   KNOTLING, LOB_DELAY, MEND_WINDUP, MENDMOTH, MOBS, RIMEBACK, SWEEP_WINDUP, UNDERLURK, WICKEATER,
 } from '../shared/mobs.ts';
 import { EMBER, MOB_CHARGE, MOB_DRAIN, MOB_ERUPT, MOB_LOB, MOB_MEND, MOB_SWEEP, STONE } from '../shared/moves.ts';
@@ -91,6 +91,8 @@ describe('Underlurk', () => {
     a.put(FIELD.x, FIELD.z + 7.4);
     const warned = until(() => acts(a, m, ACT_ERUPT).length, 2);
     expect(warned).toBeLessThan(0.3);
+    // The ground it will break is marked for as long as it takes to come up.
+    expect(zones(a, MOB_ERUPT)[0].slice(9, 11)).toEqual([ERUPT_RADIUS, ERUPT_WINDUP]);
     expect(lost(a)).toBe(0);
     const t = until(() => a.events('p').some((e) => e[1] === MOB_ERUPT), 2);
     expect(t).toBeGreaterThan(ERUPT_WINDUP - 0.2);

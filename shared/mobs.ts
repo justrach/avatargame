@@ -38,7 +38,7 @@ export const MOBS: MobDef[] = [
   { name: 'Glasshorn', hp: 78, dmg: 21, speed: 5.2, radius: 0.95, height: 1.5, xp: 30, aggro: 26, heavy: 0.5 },
   // Its aggro is how close you must come before it springs; once up, it chases for twice that.
   { name: 'Underlurk', hp: 58, dmg: 15, speed: 7.2, radius: 0.85, height: 1.1, xp: 26, aggro: 7, heavy: 0.9 },
-  { name: 'Mendmoth', hp: 30, dmg: 0, speed: 6.2, radius: 0.6, height: 2.4, xp: 22, aggro: 22, heavy: 1.2 },
+  { name: 'Mendmoth', hp: 30, dmg: 0, speed: 6.2, radius: 0.6, height: 2.7, xp: 22, aggro: 22, heavy: 1.2 },
   { name: 'Rimeback', hp: 62, dmg: 17, speed: 3.6, radius: 1, height: 1.5, xp: 28, aggro: 28, heavy: 0.55 },
   { name: 'Wickeater', hp: 560, dmg: 22, speed: 5.4, radius: 1.2, height: 3.8, xp: 190, aggro: 34, heavy: 0.12, boss: true },
 ];
@@ -65,6 +65,7 @@ export const CHARGE_WINDUP = 0.9;
 export const CHARGE_LENGTH = 17;
 export const CHARGE_SPEED = 22;
 export const ERUPT_WINDUP = 0.55;
+export const ERUPT_RADIUS = 3.2;
 export const MEND_WINDUP = 0.9;
 export const LOB_DELAY = 1.15;
 export const SWEEP_WINDUP = 0.85;

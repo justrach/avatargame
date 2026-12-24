@@ -263,7 +263,7 @@ function beam(sim: Sim, p: Player, ch: Channel) {
       strike(sim, p, u, ch.el, { burn: mv.burn }, mv.dmg * ch.mul, f[0], f[2]);
   }
   // Long enough that the next pulse arrives before this one fades.
-  sim.emit(sx, sz, ['n', p.id, ch.move, sx + f[0] * reach, sy + f[1] * reach, sz + f[2] * reach, mv.tick! * 2.2]);
+  sim.emit(sx, sz, ['n', p.id, ch.move, sx + f[0] * reach, sy + f[1] * reach, sz + f[2] * reach, mv.tick! * 1.7]);
 }
 
 function tickTether(sim: Sim, t: Tether, dt: number) {

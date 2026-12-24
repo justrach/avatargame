@@ -1,7 +1,7 @@
 import { newBody, stepBody } from '../shared/physics.ts';
 import {
   ACT_BURY, ACT_CALL, ACT_CHARGE, ACT_DAZE, ACT_DRAIN, ACT_ERUPT, ACT_LOB, ACT_LUNGE, ACT_MEND, ACT_NOVA, ACT_RUSH, ACT_SLAM, ACT_SPIT, ACT_SWEEP,
-  CHARGE_LENGTH, CHARGE_SPEED, CHARGE_WINDUP, DUMMY, ERUPT_WINDUP, GLASSHORN, GLOAMLING, HULK, KNOT, KNOTLING, MEND_WINDUP, MENDMOTH, MOBS, NIGHTMAW,
+  CHARGE_LENGTH, CHARGE_SPEED, CHARGE_WINDUP, DUMMY, ERUPT_RADIUS, ERUPT_WINDUP, GLASSHORN, GLOAMLING, HULK, KNOT, KNOTLING, MEND_WINDUP, MENDMOTH, MOBS, NIGHTMAW,
   rankAt, rankDmg, rankHp, RIMEBACK, SLAM_WINDUP, SPITTER, SWEEP_RANGE, SWEEP_WINDUP, UNDERLURK, WICKEATER, type MobDef,
 } from '../shared/mobs.ts';
 import { MOB_CHARGE, MOB_DRAIN, MOB_ERUPT, MOB_MEND, MOB_SWEEP } from '../shared/moves.ts';
@@ -398,7 +398,10 @@ export class Gloam {
       }
     } else if (m.st.hide > now) {
       // Buried. It springs when someone steps close, or when it is dug at.
-      if (!stunned && (m.stirred || (t && Math.hypot(t.b.x - m.b.x, t.b.z - m.b.z) < 5.5))) this.begin(m, ACT_ERUPT, ERUPT_WINDUP, 0.5);
+      if (!stunned && (m.stirred || (t && Math.hypot(t.b.x - m.b.x, t.b.z - m.b.z) < 5.5))) {
+        this.begin(m, ACT_ERUPT, ERUPT_WINDUP, 0.5);
+        sim.emit(m.b.x, m.b.z, ['z', sim.id(), m.id, MOB_ERUPT, m.b.x, m.b.y, m.b.z, 0, 0, ERUPT_RADIUS, ERUPT_WINDUP, 0.1]);
+      }
     } else if (m.mob === MENDMOTH) {
       if (!stunned) [mx, mz] = this.flutter(m);
     } else if (t && !stunned) {
@@ -600,8 +603,8 @@ export class Gloam {
         m.st.hide = 0;
         m.stirred = false;
         m.calm = now;
-        sim.emit(m.b.x, m.b.z, ['p', MOB_ERUPT, m.b.x, m.b.y, m.b.z, 3.2]);
-        return area(sim, m, -1, { knock: 7, launch: 7 }, dmg, m.b.x, m.b.y, m.b.z, 3.2);
+        sim.emit(m.b.x, m.b.z, ['p', MOB_ERUPT, m.b.x, m.b.y, m.b.z, ERUPT_RADIUS]);
+        return area(sim, m, -1, { knock: 7, launch: 7 }, dmg, m.b.x, m.b.y, m.b.z, ERUPT_RADIUS);
       case ACT_BURY:
         m.st.hide = Infinity;
         m.homeX = m.b.x;
