@@ -72,6 +72,15 @@ const POSES: Record<Pose, (t: number) => [number, number, number, number, number
   raise: (t) => [-0.42, 0.7 + Math.min(1, t * 2.5) * 1.35, 0.35, 0.42, 0.7 + Math.min(1, t * 2.5) * 1.35, 0.35],
   slam: (t) => [-0.4, 1.9 - Math.min(1, t * 2.4) * 1.55, 0.45, 0.4, 1.9 - Math.min(1, t * 2.4) * 1.55, 0.45],
   guard: (t) => [-0.2 - t * 0.3, 1.15, 0.5, 0.2 + t * 0.3, 1.05, 0.5],
+  // both palms out and held there, trembling, for as long as the beam lasts
+  hold: (t) => [-0.14, 1.2 + Math.sin(t * 90) * 0.012, 0.95, 0.14, 1.2 - Math.sin(t * 90) * 0.012, 0.95],
+  // one arm swept wide across the body, like skimming a stone
+  fling: (t) => {
+    const k = Math.min(1, t * 2.2);
+    return [-0.5, 0.9, 0.05, 0.75 - k * 1.1, 1.1 + Math.sin(k * Math.PI) * 0.15, 0.2 + Math.sin(k * Math.PI) * 0.75];
+  },
+  // forearms crossed in front of the lantern
+  brace: () => [0.12, 1.42, 0.42, -0.12, 1.3, 0.46],
 };
 
 export class Wick {
@@ -96,6 +105,7 @@ export class Wick {
   private lean = 0;
   private pose: Pose | null = null;
   private poseT = 0;
+  private poseLen = 0.42;
   private fall = 0;
   private el = -1;
   private puff = 0;
@@ -184,10 +194,16 @@ export class Wick {
     this.hop = 1;
   }
 
-  cast(pose: Pose, yaw?: number) {
+  /** `secs` is how long the pose is held; beams and braces last longer than a throw. */
+  cast(pose: Pose, yaw?: number, secs = 0.42) {
     this.pose = pose;
     this.poseT = 0;
-    if (yaw !== undefined) this.aimYaw = yaw;
+    this.poseLen = secs;
+    this.aimYaw = yaw ?? null;
+  }
+  /** Keep turning with the aim while a pose is held. */
+  aim(yaw: number) {
+    if (this.pose) this.aimYaw = yaw;
   }
 
   handWorld(out: THREE.Vector3) {
@@ -205,7 +221,7 @@ export class Wick {
     const k = 1 - Math.exp(-dt * 14);
 
     if (this.pose) {
-      this.poseT += dt / 0.42;
+      this.poseT += dt / this.poseLen;
       if (this.poseT >= 1) {
         this.pose = null;
         this.aimYaw = null;

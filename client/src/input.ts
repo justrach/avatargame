@@ -9,14 +9,18 @@ export interface Actions {
   lock(on: boolean): void;
 }
 
+/** Keys for the move slots the mouse does not cover. */
+const KEY_SLOTS: Record<string, number> = { KeyQ: 2, KeyE: 3, KeyC: 4, KeyV: 5 };
+
 export class Input {
   yaw = Math.PI;
   pitch = 0.16;
   touch = matchMedia('(pointer: coarse)').matches;
   locked = false;
   private down = new Set<string>();
-  private held = [false, false, false, false]; // four move slots
-  private pressed = new Map<number, number>(); // code -> time, a short buffer so early presses still count
+  private held = [false, false, false, false, false, false]; // one per move slot
+  private pressed = new Map<number, number>(); // slot -> time, a short buffer so early presses still count
+  private queued = new Map<number, number>(); // one-shot cast code -> time
   private stick = { x: 0, y: 0 };
   private touchJump = false;
   private canLock = true;
@@ -33,15 +37,15 @@ export class Input {
       if (!e.repeat) act.key(e.code, e);
       if (act.busy() || e.metaKey || e.ctrlKey) return;
       if (!e.repeat) {
-        if (e.code === 'KeyQ') this.press(2);
-        if (e.code === 'KeyE') this.press(3);
+        const slot = KEY_SLOTS[e.code];
+        if (slot !== undefined) this.press(slot);
       }
       this.down.add(e.code);
     });
     addEventListener('keyup', (e) => {
       this.down.delete(e.code);
-      if (e.code === 'KeyQ') this.held[2] = false;
-      if (e.code === 'KeyE') this.held[3] = false;
+      const slot = KEY_SLOTS[e.code];
+      if (slot !== undefined) this.held[slot] = false;
     });
     addEventListener('blur', () => this.clear());
 
@@ -115,15 +119,25 @@ export class Input {
   unpress(slot: number) {
     this.held[slot] = false;
   }
-  /** One-shot casts such as the dodge, queued until the next step reads them. */
+  wants(slot: number) {
+    return this.held[slot] || this.tapped(slot);
+  }
+  /** Pressed just now, as opposed to still being held from before. */
+  tapped(slot: number) {
+    return performance.now() - (this.pressed.get(slot) ?? -1e9) < 260;
+  }
+  done(slot: number) {
+    this.pressed.delete(slot);
+  }
+  /** One-shot casts such as the dodge, kept apart from the move slots and held until the next step reads them. */
   queue(code: number) {
-    this.pressed.set(code, performance.now());
+    this.queued.set(code, performance.now());
   }
-  wants(code: number) {
-    return !!this.held[code] || performance.now() - (this.pressed.get(code) ?? -1e9) < 260;
+  asked(code: number) {
+    return performance.now() - (this.queued.get(code) ?? -1e9) < 260;
   }
-  done(code: number) {
-    this.pressed.delete(code);
+  took(code: number) {
+    this.queued.delete(code);
   }
 
   /** Movement in camera space: x right, y forward. */
