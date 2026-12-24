@@ -1,4 +1,4 @@
-import { packCmd, PROTOCOL, type ServerMsg } from '../shared/protocol.ts';
+import { encodeInput, packCmd, PROTOCOL, SnapView, Writer, type ServerMsg } from '../shared/protocol.ts';
 import { STEP, type Cmd } from '../shared/physics.ts';
 import { realmSeed, WorldGen } from '../shared/world.ts';
 import { Sim, type Player, type Session } from '../server/sim.ts';
@@ -10,9 +10,26 @@ export class Client {
   closed = false;
   session: Session;
   seq = 0;
+  /** The world as this client has been told it, from the binary snapshots. */
+  view = new SnapView();
+  /** Sizes of the snapshots received, in bytes. */
+  snaps: number[] = [];
   constructor(sim: Sim) {
     this.sim = sim;
-    this.session = sim.connect({ send: (d) => void this.msgs.push(JSON.parse(d)), close: () => void (this.closed = true) });
+    this.session = sim.connect({
+      send: (d) => {
+        if (typeof d === 'string') return void this.msgs.push(JSON.parse(d));
+        if (!this.view.read(d)) throw new Error('unreadable snapshot');
+        this.snaps.push(d.length);
+      },
+      close: () => void (this.closed = true),
+    });
+  }
+  /** One command as the game client sends it: binary, with our clock and the moment we were drawing. */
+  input(c: Partial<Cmd>, clock: number, view = 0): Cmd {
+    const full: Cmd = { seq: ++this.seq, mx: 0, mz: 0, yaw: 0, btn: 0, cast: 0, ay: 0, ap: 0, ad: 20, ...c };
+    this.sim.binary(this.session, encodeInput(new Writer(64), [full], 0, 1, clock, view));
+    return full;
   }
   send(m: unknown) {
     return this.sim.message(this.session, JSON.stringify(m));

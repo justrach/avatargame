@@ -11,7 +11,12 @@ interface Env {
 
 const TICK_MS = 1000 / 30;
 const SAVE_EVERY = 30;
-const MSGS_PER_SEC = 90;
+// Movement arrives 30 times a second, and after a network stall a few seconds of it arrive
+// at once, so the allowance refills steadily and holds a deep reserve.
+const MSGS_PER_SEC = 80;
+const MSG_BURST = 400;
+/** A socket that has said nothing for this long is gone, even if nobody told us. Clients ping every second. */
+const SILENT_MS = 20000;
 
 class SqlStore implements Store {
   private sql: SqlStorage;
@@ -74,10 +79,11 @@ class SqlStore implements Store {
 export class Realm extends DurableObject<Env> {
   private sim: Sim | null = null;
   private store: SqlStore;
-  private timer: ReturnType<typeof setInterval> | null = null;
+  private timer: ReturnType<typeof setTimeout> | null = null;
   private last = 0;
+  private due = 0;
   private saveIn = SAVE_EVERY;
-  private sessions = new Set<Session>();
+  private sessions = new Map<Session, { heard: number; close(): void }>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -94,18 +100,17 @@ export class Realm extends DurableObject<Env> {
     const { 0: client, 1: server } = new WebSocketPair();
     server.accept();
     const s = sim.connect({ send: (d) => server.send(d), close: (c, r) => server.close(c, r) });
-    this.sessions.add(s);
+    const link = { heard: Date.now(), close: () => server.close(1001, 'silent') };
+    this.sessions.set(s, link);
 
-    let windowStart = 0;
-    let count = 0;
+    let allowance = MSG_BURST;
     server.addEventListener('message', (e) => {
       const now = Date.now();
-      if (now - windowStart > 1000) {
-        windowStart = now;
-        count = 0;
-      }
-      if (++count > MSGS_PER_SEC) return server.close(1008, 'too many messages');
+      allowance = Math.min(MSG_BURST, allowance + ((now - link.heard) / 1000) * MSGS_PER_SEC) - 1;
+      link.heard = now;
+      if (allowance < 0) return server.close(1008, 'too many messages');
       if (typeof e.data === 'string') void sim.message(s, e.data).catch((err) => console.error('message failed', err));
+      else sim.binary(s, new Uint8Array(e.data));
     });
     const gone = () => {
       if (!this.sessions.delete(s)) return;
@@ -120,13 +125,28 @@ export class Realm extends DurableObject<Env> {
 
   private wake() {
     if (this.timer) return;
-    this.last = Date.now();
-    this.timer = setInterval(() => this.loop(), TICK_MS);
+    this.last = this.due = Date.now();
+    this.schedule();
+  }
+
+  /**
+   * Timers only count whole milliseconds, so a repeating 33.3 ms timer runs slow and
+   * the world with it. Aim each tick at its own moment on the clock instead.
+   */
+  private schedule() {
+    const now = Date.now();
+    this.due += TICK_MS;
+    // After a long pause, start again from here rather than firing a burst to make up.
+    if (this.due < now - 100) this.due = now + TICK_MS;
+    this.timer = setTimeout(() => {
+      this.loop();
+      if (this.timer) this.schedule();
+    }, Math.max(0, this.due - now));
   }
 
   /** Nobody is here: save, stop the clock, and let Cloudflare evict (and stop billing) us. */
   private sleep() {
-    if (this.timer) clearInterval(this.timer);
+    if (this.timer) clearTimeout(this.timer);
     this.timer = null;
     this.sim?.saveAll();
     this.sim = null;
@@ -143,6 +163,7 @@ export class Realm extends DurableObject<Env> {
       if (this.saveIn <= 0) {
         this.saveIn = SAVE_EVERY;
         this.sim.saveAll();
+        for (const link of this.sessions.values()) if (now - link.heard > SILENT_MS) link.close();
       }
     } catch (err) {
       console.error('tick failed', err);

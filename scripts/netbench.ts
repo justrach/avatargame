@@ -5,12 +5,18 @@
 //   node scripts/netbench.ts              the standard set of connections
 //   node scripts/netbench.ts 120 30 2     one connection: lag, jitter, loss
 //   FPS=144 SECS=120 node scripts/netbench.ts
+// The client here is the real one with the drawing taken out: the same
+// prediction, playout clock and snapshot reader the game uses. (The numbers for
+// the client before that work come from this script as it stood in the commit
+// that added it.)
+import { Ghost, Playout } from '../client/src/interp.ts';
 import { Lane, type NetConditions } from '../client/src/netsim.ts';
+import { Predictor, type PredCmd } from '../client/src/predict.ts';
 import { Sim } from '../server/sim.ts';
 import { MemoryStore } from '../server/store.ts';
 import { CAST_DODGE, DODGE } from '../shared/moves.ts';
-import { applyImpulse, BTN_JUMP, newBody, stepBody, STEP, type Body, type Cmd, type Mods } from '../shared/physics.ts';
-import { F_DEAD, F_GLIDE, F_GROUND, F_SWIM, packCmd, PROTOCOL, type MeState, type Snapshot, type WireCmd } from '../shared/protocol.ts';
+import { applyImpulse, BTN_JUMP, newBody, stepBody, STEP, type Body, type Mods } from '../shared/physics.ts';
+import { encodeInput, F_DEAD, F_GLIDE, F_GROUND, F_SWIM, PROTOCOL, quantCmd, SnapView, Writer, type MeState } from '../shared/protocol.ts';
 import { realmSeed, RING, WorldGen } from '../shared/world.ts';
 
 const FPS = Number(process.env.FPS ?? 60);
@@ -75,117 +81,116 @@ type V3 = [number, number, number];
 interface Pad { mx: number; mz: number; jump: boolean; dodge: boolean }
 interface Drawn { self: V3; others: Map<number, V3> }
 
+type Frame = string | Uint8Array<ArrayBuffer>;
+
 /** Everything a client does between the socket and the picture. */
 interface Model {
-  recv(data: string, now: number): void;
+  recv(data: Frame, now: number): void;
   frame(now: number, dt: number, pad: Pad): Drawn;
   /** where the body really is after each movement step, for scoring */
   onStep: ((t: number, b: Body) => void) | null;
   id: number;
+  /** how far behind the server everyone else is being drawn, ms */
+  delay: number;
 }
 
-const lerp = (a: number, b: number, k: number) => a + (b - a) * k;
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+const lerp = (a: number, b: number, k: number) => a + (b - a) * k;
+const q127 = (n: number) => Math.round(clamp(n, -1, 1) * 127) / 127;
 
-/** The client as it was before this work: main.ts with the drawing taken out. */
-class Before implements Model {
+/** The game client: main.ts with the drawing taken out. */
+class Client implements Model {
   id = 0;
   onStep: Model['onStep'] = null;
   private gen: WorldGen;
-  private send: (d: string) => void;
+  private send: (d: Frame) => void;
+  private view = new SnapView();
   private me: MeState | null = null;
-  private body: Body = newBody(0, 0, 0);
-  private prev = { x: 0, y: 0, z: 0 };
-  private err: V3 = [0, 0, 0];
-  private pending: (Cmd & { kick: boolean })[] = [];
-  private outbox: WireCmd[] = [];
+  private pred: Predictor;
+  private playout = new Playout();
+  private ghosts = new Map<number, Ghost>();
+  private known = 0;
+  private out = new Writer(64);
+  private one: PredCmd[] = [];
+  private want: PredCmd = { seq: 0, mx: 0, mz: 0, yaw: 0, btn: 0, cast: 0, ay: 0, ap: 0, ad: 0, kick: false };
+  private mods: Mods = { speed: 1, locked: false, tide: false, gale: false };
   private seq = 0;
   private acc = 0;
   private still = 0;
-  private clock: number | null = null;
   private focus = 100;
   private dodgeAt = 0;
   private wantDodge = -1e9;
-  private remotes = new Map<number, { buf: { t: number; x: number; y: number; z: number }[]; seen: number }>();
 
-  constructor(gen: WorldGen, send: (d: string) => void) {
+  constructor(gen: WorldGen, send: (d: Frame) => void) {
     this.gen = gen;
     this.send = send;
+    this.pred = new Predictor((b, c) => {
+      this.mods.speed = this.me?.sp ?? 1;
+      this.mods.locked = !!this.me?.lk;
+      if (c.kick) applyImpulse(b, Math.hypot(c.mx, c.mz) > 0.1 ? Math.atan2(c.mx, c.mz) : c.yaw, DODGE.impulse, 0);
+      stepBody(b, c, this.mods, this.gen, [], STEP);
+    }, newBody(0, 0, 0));
   }
 
-  recv(data: string, now: number) {
-    const m = JSON.parse(data);
-    if (m.t === 'welcome') this.id = m.id;
-    if (m.t !== 's') return;
-    const s = m as Snapshot;
-    const sample = s.n - now;
-    this.clock = this.clock === null ? sample : this.clock + (sample - this.clock) * (sample > this.clock ? 0.25 : 0.03);
-    for (const [id, x, y, z] of s.p) {
-      let r = this.remotes.get(id);
-      if (!r) this.remotes.set(id, (r = { buf: [], seen: 0 }));
-      const last = r.buf[r.buf.length - 1];
-      if (last && Math.hypot(last.x - x, last.z - z) > 9) r.buf.length = 0;
-      r.buf.push({ t: s.n, x, y, z });
-      if (r.buf.length > 14) r.buf.shift();
-      r.seen = s.n;
+  get delay() {
+    return this.playout.delay;
+  }
+
+  recv(data: Frame, now: number) {
+    if (typeof data === 'string') {
+      const m = JSON.parse(data);
+      if (m.t === 'welcome') this.id = m.id;
+      return;
     }
-    for (const [id, r] of this.remotes) if (r.seen !== s.n) this.remotes.delete(id);
-
+    const s = this.view;
+    if (!s.read(data)) throw new Error('unreadable snapshot');
+    this.playout.arrive(s.time, s.prev, now);
+    this.known = s.time;
+    for (const id of s.gone) this.ghosts.delete(id);
+    for (const e of s.changed) {
+      let g = this.ghosts.get(e.id);
+      if (!g) this.ghosts.set(e.id, (g = new Ghost(e.x, e.y, e.z, e.yaw)));
+      if (e.moved === s.time) g.push(s.time, e.x, e.y, e.z, e.yaw, e.fresh ? -Infinity : s.prev);
+    }
     const me = (this.me = s.me);
-    const was = { x: this.body.x, y: this.body.y, z: this.body.z };
-    const [x, y, z, vx, vy, vz, f] = me.b;
-    this.body = { x, y, z, vx, vy, vz, ground: !!(f & F_GROUND), glide: !!(f & F_GLIDE), swim: !!(f & F_SWIM) };
-    this.pending = this.pending.filter((c) => c.seq > me.a);
-    if (!(f & F_DEAD)) for (const c of this.pending) this.advance(this.body, c);
-    const dx = was.x - this.body.x;
-    const dy = was.y - this.body.y;
-    const dz = was.z - this.body.z;
-    this.prev.x -= dx;
-    this.prev.y -= dy;
-    this.prev.z -= dz;
-    if (Math.hypot(dx, dy, dz) > 6) this.err = [0, 0, 0];
-    else this.err = [this.err[0] + dx, this.err[1] + dy, this.err[2] + dz];
+    const f = me.b[6];
+    this.pred.server(me.a, me.b[0], me.b[1], me.b[2], me.b[3], me.b[4], me.b[5], !!(f & F_GROUND), !!(f & F_GLIDE), !!(f & F_SWIM), !!(f & F_DEAD));
   }
 
-  private mods = (): Mods => ({ speed: this.me?.sp ?? 1, locked: !!this.me?.lk, tide: false, gale: false });
-
-  private advance(b: Body, c: Cmd & { kick: boolean }) {
-    if (c.kick) applyImpulse(b, Math.hypot(c.mx, c.mz) > 0.1 ? Math.atan2(c.mx, c.mz) : c.yaw, DODGE.impulse, 0);
-    stepBody(b, c, this.mods(), this.gen, [], STEP);
+  private resting(c: PredCmd) {
+    const b = this.pred.body;
+    return !c.mx && !c.mz && !c.btn && !c.cast && (b.ground || b.swim) && Math.hypot(b.vx, b.vy, b.vz) < 0.05;
   }
 
-  private sampleStep(now: number, pad: Pad) {
-    const q = (n: number) => Math.round(clamp(n, -1, 1) * 127) / 127;
-    const mx = q(pad.mx);
-    const mz = q(pad.mz);
-    const t = now / 1000;
+  private decide(c: PredCmd, now: number, pad: Pad) {
+    c.mx = q127(pad.mx);
+    c.mz = q127(pad.mz);
+    c.btn = pad.jump ? BTN_JUMP : 0;
+    c.yaw = c.ay = Math.hypot(c.mx, c.mz) > 0.1 ? Math.atan2(c.mx, c.mz) : 0;
+    c.ap = 0;
+    c.ad = 20;
+    const dodge = now - this.wantDodge < 260 && this.dodgeAt <= now / 1000 && this.focus >= DODGE.cost && !this.me!.lk && !this.pred.body.swim;
+    c.cast = dodge ? CAST_DODGE : 0;
+    c.kick = dodge;
+  }
+
+  private sampleStep(now: number, stepAt: number, pad: Pad) {
     this.focus = Math.min(100, this.focus + 15 * STEP);
-    let cast = 0;
-    let kick = false;
-    if (now - this.wantDodge < 260 && this.dodgeAt <= t && this.focus >= DODGE.cost && !this.me!.lk && !this.body.swim) {
-      cast = CAST_DODGE;
-      kick = true;
+    const c = this.pred.next();
+    this.decide(c, now, pad);
+    if (c.cast) {
       this.wantDodge = -1e9;
-      this.dodgeAt = t + DODGE.cd;
+      this.dodgeAt = now / 1000 + DODGE.cd;
       this.focus -= DODGE.cost;
     }
-    const btn = pad.jump ? BTN_JUMP : 0;
-    const body = this.body;
-    const idle = !mx && !mz && !btn && !cast && (body.ground || body.swim) && Math.hypot(body.vx, body.vy, body.vz) < 0.05;
-    this.still = idle ? this.still + 1 : 0;
-    this.prev = { x: body.x, y: body.y, z: body.z };
-    if (this.still > 12) return;
-    const yaw = Math.hypot(mx, mz) > 0.1 ? Math.atan2(mx, mz) : 0;
-    const wire = packCmd({ seq: ++this.seq, mx, mz, yaw, btn, cast, ay: yaw, ap: 0, ad: 20 });
-    const c = { seq: this.seq, mx, mz, yaw: wire[3] / 1000, btn, cast, ay: wire[6] / 1000, ap: wire[7] / 1000, ad: wire[8] / 10, kick };
-    this.advance(body, c);
-    this.pending.push(c);
-    if (this.pending.length > 90) this.pending.shift();
-    this.outbox.push(wire);
-    if (this.outbox.length >= 2 || cast) {
-      this.send(JSON.stringify({ t: 'i', c: this.outbox }));
-      this.outbox = [];
-    }
+    this.still = this.resting(c) ? this.still + 1 : 0;
+    if (this.still > 12) return this.pred.rest();
+    c.seq = ++this.seq;
+    Object.assign(c, quantCmd(c));
+    this.pred.commit(c, true);
+    this.one[0] = c;
+    const view = Number.isNaN(this.playout.rt) ? 0 : Math.round(this.playout.rt);
+    this.send(encodeInput(this.out, this.one, 0, 1, Math.round(stepAt), view));
   }
 
   frame(now: number, dt: number, pad: Pad): Drawn {
@@ -193,27 +198,24 @@ class Before implements Model {
     this.acc = Math.min(this.acc + dt, STEP * 6);
     while (this.acc >= STEP) {
       this.acc -= STEP;
-      if (this.me) this.sampleStep(now, pad);
-      this.onStep?.(now - this.acc * 1000, this.body);
+      if (this.me) this.sampleStep(now, now - this.acc * 1000, pad);
+      this.onStep?.(now - this.acc * 1000, this.pred.body);
     }
-    const k = this.acc / STEP;
-    const decay = Math.exp(-dt * 11);
-    this.err = [this.err[0] * decay, this.err[1] * decay, this.err[2] * decay];
-    const px = lerp(this.prev.x, this.body.x, k) + this.err[0];
-    const py = lerp(this.prev.y, this.body.y, k) + this.err[1];
-    const pz = lerp(this.prev.z, this.body.z, k) + this.err[2];
-    const self: V3 = [px, Math.max(py, this.gen.groundAt(px, pz) - 0.05), pz];
+    let ahead: PredCmd | null = null;
+    if (this.me) {
+      this.decide(this.want, now, pad);
+      if (this.want.kick) Object.assign(this.want, quantCmd(this.want));
+      if (!(this.still >= 12 && this.resting(this.want))) ahead = this.want;
+    }
+    const p = this.pred;
+    p.frame(this.acc / STEP, dt, ahead);
+    const self: V3 = [p.x, Math.max(p.y, this.gen.groundAt(p.x, p.z) - 0.05), p.z];
 
     const others = new Map<number, V3>();
-    const rt = now + (this.clock ?? 0) - 105;
-    for (const [id, r] of this.remotes) {
-      const b = r.buf;
-      while (b.length > 2 && b[1].t <= rt) b.shift();
-      const a = b[0];
-      const c = b[1] ?? a;
-      const span = c.t - a.t;
-      const kk = span > 0 ? clamp((rt - a.t) / span, 0, 1.6) : 1;
-      others.set(id, [lerp(a.x, c.x, kk), lerp(a.y, c.y, kk), lerp(a.z, c.z, kk)]);
+    const rt = this.playout.frame(now, dt * 1000);
+    for (const [id, g] of this.ghosts) {
+      g.draw(rt, dt, this.known);
+      others.set(id, [g.x, g.y, g.z]);
     }
     return { self, others };
   }
@@ -289,7 +291,7 @@ const pct = (a: number[], p: number) => (a.length ? a[Math.min(a.length - 1, Mat
  * Scores a drawn path against the true one. The picture is always a little behind;
  * find the delay that fits best, then see how far it strays and how much it stutters.
  */
-function score(truth: Track, shown: Track) {
+function score(truth: Track, shown: Track, name: string) {
   const dist = (d: number, out?: number[]) => {
     const hint = { i: 0 };
     let sum = 0;
@@ -326,6 +328,11 @@ function score(truth: Track, shown: Track) {
   const mins = (shown.t.at(-1)! - shown.t[0]) / 60000;
   const hitches = jumps.filter((j) => j > 4).length / mins;
   const snaps = jumps.filter((j) => j > 25).length / mins;
+  if (process.env.DEBUG === name) {
+    // The worst moments, to look at by hand.
+    const worst = jumps.map((j, i) => [j, i + 1] as const).sort((x, y) => y[0] - x[0]).slice(0, 12);
+    for (const [j, i] of worst) console.log(`${name} jump ${j.toFixed(1)} cm at ${shown.t[i].toFixed(0)} ms`, shown.p.slice(i - 3, i + 3).map((p) => `${p[0].toFixed(2)},${p[2].toFixed(2)}`).join(' | '));
+  }
   errs.sort((a, b) => a - b);
   jumps.sort((a, b) => a - b);
   return { delay, rms: Math.sqrt(best) * 100, p99: pct(errs, 0.99), max: errs.at(-1)!, jump99: pct(jumps, 0.99), jumpMax: jumps.at(-1)!, hitches, snaps };
@@ -355,12 +362,12 @@ async function run(c: NetConditions, seed: number) {
       },
       close: () => {},
     });
-    model = new Before(gen, (d) => {
+    model = new Client(gen, (d) => {
       if (count && time.now > WARMUP) {
         bytes.up += d.length;
         bytes.upMsgs++;
       }
-      time.at(up.due(time.now), () => void sim.message(session, d));
+      time.at(up.due(time.now), () => (typeof d === 'string' ? void sim.message(session, d) : sim.binary(session, d)));
     });
     await sim.message(session, JSON.stringify({ t: 'hello', v: PROTOCOL, name, el: 0, look: { c: 0, h: 0 } }));
     return { model, player: session.player! };
@@ -451,8 +458,8 @@ async function run(c: NetConditions, seed: number) {
   first.sort((x, y) => x - y);
   const secs = (end - WARMUP) / 1000;
   return {
-    remote: score(truth, seen),
-    self: score(truth, selfShown),
+    remote: score(truth, seen, 'others'),
+    self: score(truth, selfShown, 'self'),
     first: { mean: mean(first), p95: pct(first, 0.95), n: first.length },
     ten: mean(ten),
     dodge: mean(dodge),

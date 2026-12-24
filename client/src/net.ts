@@ -1,16 +1,29 @@
-import type { ClientMsg, ServerMsg } from '../../shared/protocol.ts';
+import type { Cmd } from '../../shared/physics.ts';
+import { encodeInput, SnapView, Writer, type ClientMsg, type ServerMsg } from '../../shared/protocol.ts';
 import { realmSeed, WorldGen } from '../../shared/world.ts';
 import { CLEAN, conditionsFrom, delayer, isClean } from './netsim.ts';
 
+// Everything that knows it is talking over a WebSocket lives in this file. The
+// game sees a Link and LinkEvents, so the server can move, or the transport can
+// change, without the rest of the client noticing.
+
 export interface Link {
   send(m: ClientMsg): void;
+  /**
+   * Movement commands cmds[from..to), numbered in a row. `clock` is our own clock
+   * when the last was sampled, `view` the server time we were drawing others at.
+   */
+  input(cmds: readonly Cmd[], from: number, to: number, clock: number, view: number): void;
+  /** True while earlier messages have still not left this machine: hold new commands and send them together. */
+  busy(): boolean;
   close(): void;
 }
 
 export interface LinkEvents {
   open(): void;
   message(m: ServerMsg): void;
-  /** clean is true when the server told us to go away for good */
+  /** The world as of the latest snapshot. `at` is when it reached us, on performance.now(). */
+  snapshot(s: SnapView, at: number): void;
   closed(): void;
 }
 
@@ -27,30 +40,69 @@ export const realmName = () => {
 export const shaping = import.meta.env.DEV ? conditionsFrom(location.search) : CLEAN;
 const now = (f: () => void) => f();
 
+/** Bytes of game traffic since the page loaded, for the connection readout. */
+export const traffic = { down: 0, up: 0 };
+
+/** No word from the server for this long means the connection is dead, whatever the socket says. */
+const SILENCE_MS = 6000;
+const out = new Writer(256);
+
 export function connect(realm: string, ev: LinkEvents): Link {
   const up = isClean(shaping) ? now : delayer(shaping);
   const down = isClean(shaping) ? now : delayer(shaping);
   const ws = new WebSocket(`${SERVER!.replace(/^http/, 'ws').replace(/\/$/, '')}/ws?realm=${realm}`);
+  ws.binaryType = 'arraybuffer';
+  const view = new SnapView();
   let done = false;
+  let heard = performance.now();
   const finish = () => {
     if (done) return;
     done = true;
     clearTimeout(timer);
+    clearInterval(watch);
     ev.closed();
   };
   const timer = setTimeout(() => {
     if (ws.readyState === WebSocket.CONNECTING) ws.close();
     if (ws.readyState !== WebSocket.OPEN) finish();
   }, 8000);
-  ws.onopen = () => ev.open();
-  ws.onmessage = (e) => down(() => ev.message(JSON.parse(e.data)));
+  // A dropped Wi-Fi link can leave a socket "open" for minutes. Snapshots come 30 times
+  // a second, so silence is the quicker sign.
+  const watch = setInterval(() => {
+    if (ws.readyState !== WebSocket.OPEN || performance.now() - heard < SILENCE_MS) return;
+    ws.close();
+    finish();
+  }, 1000);
+  ws.onopen = () => {
+    heard = performance.now();
+    ev.open();
+  };
+  ws.onmessage = (e) => {
+    heard = performance.now();
+    const d = e.data;
+    if (typeof d === 'string') {
+      traffic.down += d.length;
+      down(() => done || ev.message(JSON.parse(d)));
+    } else {
+      traffic.down += d.byteLength;
+      // Snapshots build on one another, so they must be read in the order they were sent.
+      down(() => done || (view.read(new Uint8Array(d)) && ev.snapshot(view, performance.now())));
+    }
+  };
   ws.onclose = finish;
   ws.onerror = finish;
+  const post = (d: string | Uint8Array<ArrayBuffer>) => {
+    traffic.up += d.length;
+    up(() => ws.readyState === WebSocket.OPEN && ws.send(d));
+  };
   return {
-    send: (m) => up(() => ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify(m))),
+    send: (m) => post(JSON.stringify(m)),
+    input: (cmds, from, to, clock, at) => post(encodeInput(out, cmds, from, to, clock, at)),
+    busy: () => ws.bufferedAmount > 1024,
     close: () => {
       done = true;
       clearTimeout(timer);
+      clearInterval(watch);
       ws.close();
     },
   };
@@ -60,7 +112,17 @@ export function connect(realm: string, ev: LinkEvents): Link {
 export async function practice(ev: LinkEvents): Promise<Link> {
   const [{ Sim }, { MemoryStore }] = await Promise.all([import('../../server/sim.ts'), import('../../server/store.ts')]);
   const sim = new Sim(new WorldGen(realmSeed(realmName())), new MemoryStore(), 'practice');
-  const session = sim.connect({ send: (d) => queueMicrotask(() => ev.message(JSON.parse(d))), close: () => {} });
+  const view = new SnapView();
+  let open = true;
+  const session = sim.connect({
+    // Same bytes and same reader as the real thing, so practice exercises the wire format too.
+    send: (d) => queueMicrotask(() => {
+      if (!open) return;
+      if (typeof d === 'string') ev.message(JSON.parse(d));
+      else if (view.read(d)) ev.snapshot(view, performance.now());
+    }),
+    close: () => {},
+  });
   let last = performance.now();
   const timer = setInterval(() => {
     const now = performance.now();
@@ -73,7 +135,10 @@ export async function practice(ev: LinkEvents): Promise<Link> {
   const opening = setTimeout(() => ev.open(), 0);
   return {
     send: (m) => void sim.message(session, JSON.stringify(m)),
+    input: (cmds, from, to, clock, at) => sim.binary(session, encodeInput(out, cmds, from, to, clock, at)),
+    busy: () => false,
     close: () => {
+      open = false;
       clearTimeout(opening);
       clearInterval(timer);
       sim.disconnect(session);

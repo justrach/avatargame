@@ -4,7 +4,8 @@
 //   SERVER=wss://... npm run bots     against a deployed server
 //   ORIGIN=https://your-site ...      when that server only admits its own site (ALLOWED_ORIGINS)
 import net from 'node:net';
-import { packCmd, PROTOCOL, type Snapshot } from '../shared/protocol.ts';
+import { encodeInput, F_DEAD, F_SAFE, PROTOCOL, SnapView, Writer } from '../shared/protocol.ts';
+import type { Cmd } from '../shared/physics.ts';
 import { MOVES } from '../shared/moves.ts';
 import { RING } from '../shared/world.ts';
 
@@ -35,18 +36,23 @@ function bot(i: number) {
   // Node's WebSocket takes request headers as a second argument; browsers set Origin themselves.
   const ws: WebSocket = new (WebSocket as any)(`${server}/ws?realm=${realm}`, origin ? { headers: { Origin: origin } } : undefined);
   const name = `${NAMES[i % NAMES.length]} ${Math.floor(Math.random() * 900 + 100)}`;
+  ws.binaryType = 'arraybuffer';
   let seq = 0;
   let el = i % 5;
-  let me: Snapshot | null = null;
+  // Bots speak the same binary protocol as the game: one command a step up, one snapshot a tick down.
+  const view = new SnapView();
+  const out = new Writer(64);
+  const cmds: Cmd[] = [];
   let last = 0;
   let goal = { x: RING.x + (Math.random() - 0.5) * 24, z: RING.z + (Math.random() - 0.5) * 24 };
   let strafe = 1;
   ws.onopen = () => ws.send(JSON.stringify({ t: 'hello', v: PROTOCOL, name, el, look: { c: i % 8, h: i % 4 } }));
   ws.onerror = () => stats.errors++;
   ws.onmessage = (e) => {
-    const m = JSON.parse(e.data as string);
-    stats.bytes += (e.data as string).length;
-    if (m.t === 's') {
+    if (typeof e.data !== 'string') {
+      const d = new Uint8Array(e.data as ArrayBuffer);
+      stats.bytes += d.length;
+      if (!view.read(d)) return void stats.errors++;
       const now = performance.now();
       if (last) {
         stats.gaps.push(now - last);
@@ -55,19 +61,29 @@ function bot(i: number) {
       last = now;
       stats.snaps++;
       // Server clock between snapshots: how evenly the world itself is ticking.
-      if (me) stats.steps.push(m.n - me.n);
-      me = m;
-    } else if (m.t === 'err') console.log(name, m.m);
+      if (!view.key) stats.steps.push(view.time - view.prev);
+      return;
+    }
+    const m = JSON.parse(e.data);
+    stats.bytes += e.data.length;
+    if (m.t === 'err') console.log(name, m.m);
     else if (m.t === 'kill' && m.a === name) stats.kills++;
     else if (m.t === 'prog') el = m.p.el;
     else if (m.t === 'duelask') setTimeout(() => ws.send(JSON.stringify({ t: 'duel', op: 'yes', id: m.id })), 800);
     else if (m.t === 'invite') setTimeout(() => ws.send(JSON.stringify({ t: 'guild', op: 'join', id: m.id })), 800);
   };
   const t = setInterval(() => {
-    if (!me || ws.readyState !== 1) return;
-    const [x, y, z] = me.me.b;
-    const foes = me.p.filter((p) => !(p[7] & (8 | 512)) && Math.hypot(p[1] - x, p[3] - z) < 34).sort((a, b) => Math.hypot(a[1] - x, a[3] - z) - Math.hypot(b[1] - x, b[3] - z));
-    const f = foes[0];
+    if (!view.count || ws.readyState !== 1) return;
+    const me = view.me;
+    const [x, y, z] = me.b;
+    let f = null;
+    let near = 34;
+    for (const e of view.ents.values()) {
+      const d = Math.hypot(e.x - x, e.z - z);
+      if (e.kind >= 0 || e.flags & (F_DEAD | F_SAFE) || d >= near) continue;
+      near = d;
+      f = e;
+    }
     let mx = goal.x - x;
     let mz = goal.z - z;
     let cast = 0;
@@ -76,28 +92,29 @@ function bot(i: number) {
     let ad = 10;
     if (Math.random() < 0.01) strafe = -strafe;
     if (f) {
-      const dx = f[1] - x;
-      const dz = f[3] - z;
+      const dx = f.x - x;
+      const dz = f.z - z;
       const d = Math.hypot(dx, dz);
       ay = Math.atan2(dx, dz) + (Math.random() - 0.5) * 0.14;
-      ap = Math.atan2(f[2] - y, d);
+      ap = Math.atan2(f.y - y, d);
       ad = d;
       const close = d > 11 ? 1 : d < 5 ? -0.8 : 0;
       mx = (dx / d) * close + (dz / d) * strafe * 0.8;
       mz = (dz / d) * close - (dx / d) * strafe * 0.8;
-      if (d < 22 && Math.random() < 0.2) {
-        const ready = [0, 1, 2, 3].filter((s) => me!.me.cd[s] <= 0 && me!.me.fo >= MOVES[el][s].cost);
+      if (d < 22 && Math.random() < 0.1) {
+        const ready = [0, 1, 2, 3].filter((s) => me.cd[s] <= 0 && me.fo >= MOVES[el][s].cost);
         if (ready.length) cast = ready[Math.floor(Math.random() * ready.length)] + 1;
       }
-      if (me.me.gl >= 100) cast = 5;
-      else if (Math.random() < 0.01) cast = 6;
+      if (me.gl >= 100) cast = 5;
+      else if (Math.random() < 0.005) cast = 6;
     } else if (Math.hypot(mx, mz) < 3) goal = { x: RING.x + (Math.random() - 0.5) * 26, z: RING.z + (Math.random() - 0.5) * 26 };
     const l = Math.max(1, Math.hypot(mx, mz));
-    const c = [0, 1].map((k) => packCmd({ seq: ++seq, mx: mx / l, mz: mz / l, yaw: f ? ay : Math.atan2(mx, mz), btn: Math.random() < 0.02 ? 1 : 0, cast: k ? 0 : cast, ay, ap, ad }));
-    const out = JSON.stringify({ t: 'i', c });
-    stats.sent += out.length;
-    ws.send(out);
-  }, 1000 / 15);
+    cmds[0] = { seq: ++seq, mx: mx / l, mz: mz / l, yaw: f ? ay : Math.atan2(mx, mz), btn: Math.random() < 0.01 ? 1 : 0, cast, ay, ap, ad };
+    // They aim at the newest position they have, so that is the moment the server should judge the cast against.
+    const frame = encodeInput(out, cmds, 0, 1, Math.round(performance.now()), view.time);
+    stats.sent += frame.length;
+    ws.send(frame);
+  }, 1000 / 30);
   return () => {
     clearInterval(t);
     ws.close();

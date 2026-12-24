@@ -10,11 +10,12 @@ import {
 import { HEARTH_Y, inHearth, WorldGen } from '../shared/world.ts';
 import { castMove, dodge, overglow, tickCombat, tickStatus, type Shot, type Zone } from './combat.ts';
 import { Gloam, type Mob } from './gloam.ts';
+import { Netcode, type StampedCmd } from './netcode.ts';
 import { Social, type Duel } from './social.ts';
 import type { PlayerRec, Store } from './store.ts';
 
 export interface Conn {
-  send(data: string): void;
+  send(data: string | Uint8Array<ArrayBuffer>): void;
   close(code?: number, reason?: string): void;
 }
 
@@ -61,7 +62,7 @@ export interface Player extends Unit {
   conn: Conn;
   rec: PlayerRec;
   dirty: boolean;
-  queue: Cmd[];
+  queue: StampedCmd[];
   budget: number;
   ack: number;
   lastCmd: number;
@@ -89,6 +90,10 @@ export interface Session {
 }
 
 const IDLE: Pick<Cmd, 'mx' | 'mz' | 'btn'> = { mx: 0, mz: 0, btn: 0 };
+/** Commands allowed to wait for next tick's budget before the oldest is dropped. */
+const BACKLOG = 2;
+/** Reconnect within this long and you carry on where you were, not from the Hearth. */
+const RESUME_SECS = 45;
 const NAME_RE = /^[\p{L}\p{N}][\p{L}\p{N} _-]{1,15}$/u;
 const r2 = (n: number) => Math.round(n * 100) / 100;
 const r3 = (n: number) => Math.round(n * 1000) / 1000;
@@ -114,8 +119,10 @@ export class Sim {
   walls: (Wall & { id: number; ends: number })[] = [];
   gloam: Gloam;
   social: Social;
+  net: Netcode;
   private nextId = 1;
-  private frame = 0;
+  /** Where people were when their connection dropped, by player id, so coming straight back carries on. */
+  private parked = new Map<string, { p: Player; at: number }>();
 
   constructor(gen: WorldGen, store: Store, realm: string) {
     this.gen = gen;
@@ -123,6 +130,7 @@ export class Sim {
     this.realm = realm;
     this.gloam = new Gloam(this);
     this.social = new Social(this);
+    this.net = new Netcode(this);
   }
 
   id() {
@@ -147,8 +155,15 @@ export class Sim {
     this.social.left(p);
     this.store.save(p.rec);
     this.players.delete(p.id);
+    this.net.forget(p.id);
+    if (!p.dead && !p.duel) this.parked.set(p.rec.pid, { p, at: this.now });
     this.broadcast({ t: 'roster', del: [p.id] });
     this.social.pushGuild(p.rec.gid);
+  }
+
+  /** A binary frame: movement commands, many times a second. Everything else is JSON, below. */
+  binary(s: Session, data: Uint8Array) {
+    if (s.player) this.net.frame(s.player, data);
   }
 
   async message(s: Session, raw: string) {
@@ -244,6 +259,13 @@ export class Sim {
         queue: [], budget: 6, ack: 0, lastCmd: this.now, focus: MAX_FOCUS, glow: 0, cds: new Map(), lastHurt: -99,
         respawnAt: 0, recallAt: 0, recallX: 0, recallZ: 0, streak: 0, duel: null, invites: new Set(), challenge: null, chatBudget: 5, ev: [],
       };
+      // Back within a short while of dropping out: same place, same health, same cooldowns.
+      const was = this.parked.get(rec.pid);
+      this.parked.delete(rec.pid);
+      if (was && this.now - was.at < RESUME_SECS) {
+        const o = was.p;
+        Object.assign(p, { b: o.b, yaw: o.yaw, hp: Math.min(p.maxHp, o.hp), st: o.st, focus: o.focus, glow: o.glow, cds: o.cds, lastHurt: o.lastHurt, hurtBy: o.hurtBy, streak: o.streak });
+      }
       this.social.adopt(p);
       this.players.set(p.id, p);
       s.player = p;
@@ -356,6 +378,7 @@ export class Sim {
     p.b = newBody(x, this.gen.groundAt(x, z), z);
     p.queue.length = 0;
     p.recallAt = 0;
+    this.net.jumped(p);
   }
 
   revive(p: Player, x: number, z: number) {
@@ -368,7 +391,7 @@ export class Sim {
     this.teleport(p, x, z);
   }
 
-  private runCmd(p: Player, c: Cmd) {
+  private runCmd(p: Player, c: StampedCmd) {
     p.ack = c.seq;
     p.lastCmd = this.now;
     if (p.dead) return;
@@ -377,16 +400,24 @@ export class Sim {
       p.recallAt = 0;
       if (c.cast === CAST_ULT) overglow(this, p);
       else if (c.cast === CAST_DODGE) dodge(this, p, c, m);
-      else castMove(this, p, c.cast - 1, c);
+      else {
+        // Judge the cast against the world as its caster saw it, then put everyone back.
+        this.net.rewind(p, c);
+        try {
+          castMove(this, p, c.cast - 1, c);
+        } finally {
+          this.net.restore();
+        }
+      }
     }
     p.yaw = c.yaw;
     stepBody(p.b, c, m, this.gen, this.walls, STEP);
+    this.net.stepped(p, c);
   }
 
   tick(dt: number) {
     this.now += dt;
     this.epoch = Date.now();
-    this.frame++;
     if (this.walls.length) this.walls = this.walls.filter((w) => w.ends > this.now);
 
     for (const p of this.players.values()) {
@@ -396,10 +427,19 @@ export class Sim {
         p.budget--;
         this.runCmd(p, p.queue.shift()!);
       }
+      // Commands still waiting once the budget is spent can never catch up, and left alone
+      // they would hold back every command behind them. Let the oldest go, but not a cast it carried.
+      while (p.queue.length > BACKLOG) {
+        const old = p.queue.shift()!;
+        const next = p.queue[0];
+        p.ack = old.seq;
+        if (old.cast && !next.cast) Object.assign(next, { cast: old.cast, ay: old.ay, ap: old.ap, ad: old.ad });
+      }
       // Silent client (idle, or lagging): keep physics honest without its input.
       if (!p.dead && this.now - p.lastCmd > 0.25 && p.budget >= 1) {
         p.budget--;
         stepBody(p.b, IDLE, this.mods(p), this.gen, this.walls, STEP);
+        this.net.stepped(p, null);
       }
       this.tickPlayer(p, dt);
     }
@@ -429,7 +469,7 @@ export class Sim {
     }
   }
 
-  private flags(u: Unit): number {
+  flags(u: Unit): number {
     const n = this.now;
     const s = u.st;
     return (u.b.ground ? F_GROUND : 0) | (u.b.glide ? F_GLIDE : 0) | (u.b.swim ? F_SWIM : 0) | (u.dead ? F_DEAD : 0)
@@ -447,29 +487,11 @@ export class Sim {
       }
       p.ev.length = 0;
     }
-    if (this.frame % 2) return;
-    const near = (a: Body, b: Body) => Math.abs(a.x - b.x) < VIEW_RADIUS && Math.abs(a.z - b.z) < VIEW_RADIUS;
-    const pRows = [...this.players.values()].map((p) => ({
-      p,
-      s: JSON.stringify([p.id, r2(p.b.x), r2(p.b.y), r2(p.b.z), r2(p.yaw % (Math.PI * 2)), Math.ceil((p.hp / p.maxHp) * 100), p.rec.el, this.flags(p) | (inHearth(p.b.x, p.b.z) ? F_SAFE : 0)]),
-    }));
-    const mRows = [...this.mobs.values()].map((m) => ({
-      m,
-      s: JSON.stringify([m.id, m.mob, r2(m.b.x), r2(m.b.y), r2(m.b.z), r2(m.yaw), Math.ceil((m.hp / m.maxHp) * 100), this.flags(m), m.rank]),
-    }));
-    const t = Math.round(this.now * 1000);
-    for (const p of this.players.values()) {
-      const ps = pRows.filter((r) => r.p !== p && near(r.p.b, p.b)).map((r) => r.s).join(',');
-      const ms = mRows.filter((r) => near(r.m.b, p.b)).map((r) => r.s).join(',');
-      try {
-        p.conn.send(`{"t":"s","n":${t},"me":${JSON.stringify(this.me(p))},"p":[${ps}],"m":[${ms}]}`);
-      } catch {
-        /* closing */
-      }
-    }
+    this.net.flush();
+    if (this.parked.size) for (const [pid, v] of this.parked) if (this.now - v.at > RESUME_SECS) this.parked.delete(pid);
   }
 
-  private me(p: Player): MeState {
+  me(p: Player): MeState {
     const b = p.b;
     const n = this.now;
     const m = this.mods(p);

@@ -620,7 +620,7 @@ export class Ui {
       this.hooks.quality(q);
       this.render();
     } }, q[0].toUpperCase() + q.slice(1)));
-    const keys: [string, string][] = [['WASD', 'Move'], ['Space', 'Jump, hold to float'], ['Shift', 'Dodge'], ['Left click', 'Basic attack'], ['Right click', 'Second move'], ['Q', 'Third move'], ['E', 'Fourth move'], ['R', 'Overglow, when full'], ['1-5', 'Switch element'], ['F', 'Use a shrine'], ['B', 'Go home'], ['Enter', 'Chat']];
+    const keys: [string, string][] = [['WASD', 'Move'], ['Space', 'Jump, hold to float'], ['Shift', 'Dodge'], ['Left click', 'Basic attack'], ['Right click', 'Second move'], ['Q', 'Third move'], ['E', 'Fourth move'], ['R', 'Overglow, when full'], ['1-5', 'Switch element'], ['F', 'Use a shrine'], ['B', 'Go home'], ['Enter', 'Chat'], ['P', 'Show ping']];
     return [
       h('h2', {}, 'How it works'),
       h('p', {}, 'You start with one element. Shrines teach the rest, at levels 2, 4, 6 and 8. Creatures, duels and beacons all give experience. Nobody can hurt you inside the Hearth’s lamp posts; past them, anyone can.'),

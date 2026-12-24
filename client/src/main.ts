@@ -7,11 +7,12 @@ import * as THREE from 'three';
 import { ACT_NOVA, ACT_SLAM, DUMMY, MOBS, NIGHTMAW } from '../../shared/mobs.ts';
 import { CAST_DODGE, CAST_ULT, DODGE, ELEMENTS, EMBER, FOCUS_REGEN, GALE, MOB_SLAM, moveAt, moveIndex, MOVES, OVERGLOW, REACTIONS, SLOTS, STONE, TIDE, VOLT } from '../../shared/moves.ts';
 import { clamp, lerp } from '../../shared/noise.ts';
-import { applyBlink, applyImpulse, BTN_JUMP, newBody, stepBody, STEP, type Body, type Cmd, type Mods } from '../../shared/physics.ts';
+import { applyBlink, applyImpulse, BTN_JUMP, newBody, stepBody, STEP, type Body, type Mods } from '../../shared/physics.ts';
 import {
-  F_BURN, F_DEAD, F_GLIDE, F_GROUND, F_OVERGLOW, F_SAFE, F_SOAK, F_SWIM, GUILD_COLORS, packCmd, PROTOCOL,
-  type BeaconView, type ClientMsg, type Ev, type Look, type MeState, type RosterEntry, type ServerMsg, type Snapshot, type WireCmd,
+  F_BURN, F_DEAD, F_GLIDE, F_GROUND, F_OVERGLOW, F_SAFE, F_SOAK, F_SWIM, GUILD_COLORS, MAX_CMDS, PROTOCOL, quantCmd, REWIND_MAX_MS,
+  type BeaconView, type ClientMsg, type Ev, type Look, type MeState, type RosterEntry, type ServerMsg, type SnapView,
 } from '../../shared/protocol.ts';
+import { turnTo } from '../../shared/track.ts';
 import { BIOMES, HEARTH_Y, inHearth, inRing, realmSeed, WorldGen, type Landmark } from '../../shared/world.ts';
 import { castSound, setNight, sfx, unlock } from './audio.ts';
 import { Creature } from './creatures.ts';
@@ -20,10 +21,13 @@ import { FarLand } from './far.ts';
 import { Fx } from './fx.ts';
 import { wind } from './geo.ts';
 import { Input } from './input.ts';
+import { Ghost, Playout } from './interp.ts';
 import { WorldMap } from './map.ts';
-import { connect, practice, realmName, SERVER, type Link } from './net.ts';
+import { connect, practice, realmName, SERVER, shaping, traffic, type Link } from './net.ts';
+import { isClean } from './netsim.ts';
 import { Places } from './places.ts';
 import { Post, type PostQuality } from './post.ts';
+import { Predictor, type PredCmd } from './predict.ts';
 import { Sky } from './sky.ts';
 import { Terrain, type Quality } from './terrain.ts';
 import { Ui, type Saved } from './ui.ts';
@@ -90,11 +94,13 @@ function setLevel(l: string) {
 
 // --------------------------------------------------------------------- state
 
-interface Sample { t: number; x: number; y: number; z: number; yaw: number }
 interface Remote {
   id: number;
   mob: number; // -1 for players
-  buf: Sample[];
+  /** where the server last said it was, and where that puts it at the moment being drawn */
+  ghost: Ghost;
+  /** the way it faced in the latest snapshot */
+  heading: number;
   p: THREE.Vector3;
   v: THREE.Vector3;
   yaw: number;
@@ -104,21 +110,23 @@ interface Remote {
   wick: Wick | null;
   cr: Creature | null;
   plate: Plate;
-  seen: number;
-  step: number;
 }
-interface LocalCmd extends Cmd { kick: boolean }
 
 let link: Link | null = null;
 let playing = false;
 let solo = false;
 let myId = 0;
 let me: MeState | null = null;
-let body: Body = newBody(0, HEARTH_Y, 14);
-let prev = { x: 0, y: 0, z: 0 };
-const err = new THREE.Vector3();
-let pending: LocalCmd[] = [];
-let outbox: WireCmd[] = [];
+// Our own character runs ahead of the server (predict.ts); everyone else is drawn from its snapshots (interp.ts).
+const pred = new Predictor(advance, newBody(0, HEARTH_Y, 14));
+const body = pred.body;
+const playout = new Playout();
+/** Server time of the latest snapshot, ms. */
+let known = 0;
+/** Commands sampled but not yet handed to the socket, with our clock and the moment being drawn when the last was sampled. */
+const outbox: PredCmd[] = [];
+let outClock = 0;
+let outView = 0;
 let seq = 0;
 let acc = 0;
 let still = 0;
@@ -128,7 +136,6 @@ let focus = 100;
 let myEl = 0;
 let cds = new Map<string, { end: number; seq: number }>();
 let focusSeq = 0;
-let clock: number | null = null; // server time minus ours, ms
 let epochOff = 0;
 let deadUntil = 0;
 let deadBy: string | null = null;
@@ -161,7 +168,13 @@ class Plate {
   readonly sprite: THREE.Sprite;
   private cv = document.createElement('canvas');
   private tex: THREE.CanvasTexture;
-  private key = '';
+  // What is painted now. Compared field by field: this runs for every nameplate on every frame.
+  private name: string | null = null;
+  private tag = '';
+  private tagCol = 0;
+  private hp = 0;
+  private bar = '';
+  private showBar = false;
   constructor() {
     this.cv.width = 320;
     this.cv.height = 84;
@@ -171,10 +184,14 @@ class Plate {
     this.sprite.scale.set(2.5, 0.656, 1);
     this.sprite.renderOrder = 6;
   }
-  set(name: string, tag: string, tagCol: string, hp: number, bar: string, showBar: boolean) {
-    const key = [name, tag, tagCol, hp, bar, showBar].join('|');
-    if (key === this.key) return;
-    this.key = key;
+  set(name: string, tag: string, tagCol: number, hp: number, bar: string, showBar: boolean) {
+    if (name === this.name && tag === this.tag && tagCol === this.tagCol && hp === this.hp && bar === this.bar && showBar === this.showBar) return;
+    this.name = name;
+    this.tag = tag;
+    this.tagCol = tagCol;
+    this.hp = hp;
+    this.bar = bar;
+    this.showBar = showBar;
     const g = this.cv.getContext('2d')!;
     g.clearRect(0, 0, 320, 84);
     g.font = '400 34px "Londrina Solid"';
@@ -186,7 +203,7 @@ class Plate {
     let x = 160 - w / 2;
     g.lineWidth = 7;
     g.strokeStyle = '#171228';
-    for (const [s, c] of [[full, tagCol], [name, '#fffaf0']]) {
+    for (const [s, c] of [[full, '#' + tagCol.toString(16).padStart(6, '0')], [name, '#fffaf0']]) {
       g.strokeText(s, x, 26);
       g.fillStyle = c;
       g.fillText(s, x, 26);
@@ -305,6 +322,9 @@ const input: Input = new Input(canvas, {
       case 'KeyY': case 'KeyN':
         ui.answer(code === 'KeyY');
         break;
+      case 'KeyP':
+        showNet(!netOn);
+        break;
       case 'Digit1': case 'Digit2': case 'Digit3': case 'Digit4': case 'Digit5':
         pickElement(Number(code[5]) - 1);
         break;
@@ -355,6 +375,7 @@ async function start(o: { name: string; el: number; look: Look; practice: boolea
   const ev = {
     open: () => send({ t: 'hello', v: PROTOCOL, name: o.name, el: o.el, look: o.look, token: solo ? undefined : loadSave()?.token }),
     message: onMessage,
+    snapshot: onSnapshot,
     closed: onClosed,
   };
   if (solo) {
@@ -372,8 +393,9 @@ function onClosed() {
   if (fatal) return leave(fatal);
   if (!playing) return ui.titleError(`Could not reach the world server${SERVER?.includes('localhost') ? '. Is npm run dev:server running?' : '.'} You can still practise alone.`);
   ui.banner('Lost the connection. Finding the way back');
+  // Try again at once, then less and less often. The server keeps our place for a while, so a quick return carries on.
   retry = Math.min(8, retry + 1);
-  setTimeout(() => hello && playing && !link && void start({ ...hello, practice: false }), 400 * retry ** 1.5 + Math.random() * 400);
+  setTimeout(() => hello && playing && !link && void start({ ...hello, practice: false }), 250 * (retry - 1) ** 1.7 + Math.random() * 300);
 }
 
 function leave(msg: string) {
@@ -386,21 +408,26 @@ function leave(msg: string) {
 function reset() {
   for (const r of remotes.values()) drop(r);
   remotes.clear();
-  pending = [];
-  outbox = [];
+  pred.reset(body.x, body.y, body.z);
+  outbox.length = 0;
   seq = 0;
-  clock = null;
+  playout.reset();
+  known = 0;
+  rtt = NaN;
   me = null;
   cds = new Map();
   deadBy = null;
   ui.down(null);
-  err.set(0, 0, 0);
 }
 
 function onMessage(m: ServerMsg) {
   switch (m.t) {
-    case 's':
-      return onSnapshot(m);
+    case 'pong': {
+      // The quicker of the last few trips is the connection; the rest is this machine being busy.
+      const took = performance.now() - m.c;
+      rtt = took < rtt || !(pongs++ % 4) || Number.isNaN(rtt) ? took : rtt;
+      return;
+    }
     case 'e':
       for (const e of m.e) onEvent(e);
       return;
@@ -528,50 +555,46 @@ function refreshBanner() {
 
 // ------------------------------------------------------------------ snapshots
 
-function onSnapshot(s: Snapshot) {
-  // Track the freshest packets; late ones only nudge the clock.
-  const sample = s.n - performance.now();
-  clock = clock === null ? sample : clock + (sample - clock) * (sample > clock ? 0.25 : 0.03);
+const CD_KEYS = ELEMENTS.map((_, el) => [0, 1, 2, 3].map((i) => `${el}:${i}`));
 
-  for (const [id, x, y, z, yaw, hp, el, flags] of s.p) {
-    const r = remotes.get(id) ?? spawn(id, -1, 0, x, y, z);
-    if (el !== r.el) {
-      if (r.el >= 0) fx.burst(el, x, y + 1.6, z, 1);
-      r.el = el;
-      r.wick!.setElement(el);
-    }
-    push(r, s.n, x, y, z, yaw, hp, flags);
-  }
-  for (const [id, kind, x, y, z, yaw, hp, flags, rank] of s.m) push(remotes.get(id) ?? spawn(id, kind, rank, x, y, z), s.n, x, y, z, yaw, hp, flags);
-  for (const r of remotes.values()) if (r.seen !== s.n) {
+function onSnapshot(s: SnapView, at: number) {
+  playout.arrive(s.time, s.prev, at);
+  known = s.time;
+
+  for (const id of s.gone) {
+    const r = remotes.get(id);
+    if (!r) continue;
     drop(r);
-    remotes.delete(r.id);
+    remotes.delete(id);
+  }
+  // Only what changed is listed. Anyone not mentioned is exactly where they were.
+  for (const e of s.changed) {
+    const r = remotes.get(e.id) ?? spawn(e.id, e.kind, e.rank, e.x, e.y, e.z, e.yaw);
+    if (r.wick && e.el !== r.el) {
+      if (r.el >= 0) fx.burst(e.el, e.x, e.y + 1.6, e.z, 1);
+      r.el = e.el;
+      r.wick.setElement(e.el);
+    }
+    if (e.moved === s.time) r.ghost.push(s.time, e.x, e.y, e.z, e.yaw, e.fresh ? -Infinity : s.prev);
+    r.heading = e.yaw;
+    r.hp = e.hp;
+    r.flags = e.flags;
   }
 
   me = s.me;
-  if (me.b[6] & F_DEAD ? false : deadBy !== null && nowS() > deadUntil - 0.5) {
+  const f = me.b[6];
+  const dead = (f & F_DEAD) !== 0;
+  if (!dead && deadBy !== null && nowS() > deadUntil - 0.5) {
     deadBy = null;
     ui.down(null);
   }
   const t = nowS();
-  [0, 1, 2, 3].forEach((i) => syncCd(`${myEl}:${i}`, me!.cd[i], t));
+  for (let i = 0; i < 4; i++) syncCd(CD_KEYS[myEl][i], me.cd[i], t);
   syncCd('dodge', me.cd[4], t);
   if (me.a >= focusSeq) focus = me.fo;
 
-  // Rewind to the server's truth, then replay what it has not seen yet.
-  const was = { x: body.x, y: body.y, z: body.z };
-  const [x, y, z, vx, vy, vz, f] = me.b;
-  body = { x, y, z, vx, vy, vz, ground: !!(f & F_GROUND), glide: !!(f & F_GLIDE), swim: !!(f & F_SWIM) };
-  pending = pending.filter((c) => c.seq > me!.a);
-  if (!(f & F_DEAD)) for (const c of pending) advance(body, c);
-  const dx = was.x - body.x;
-  const dy = was.y - body.y;
-  const dz = was.z - body.z;
-  prev.x -= dx;
-  prev.y -= dy;
-  prev.z -= dz;
-  if (Math.hypot(dx, dy, dz) > 6) err.set(0, 0, 0);
-  else err.add(new THREE.Vector3(dx, dy, dz));
+  // Check our guess against the server's answer; if it was wrong, go back to the answer and replay what it has not seen.
+  pred.server(me.a, me.b[0], me.b[1], me.b[2], me.b[3], me.b[4], me.b[5], (f & F_GROUND) !== 0, (f & F_GLIDE) !== 0, (f & F_SWIM) !== 0, dead);
 }
 
 function syncCd(key: string, left: number, t: number) {
@@ -581,10 +604,17 @@ function syncCd(key: string, left: number, t: number) {
   } else if (me!.a >= c.seq) c.end = t + left;
 }
 
-const mods = (): Mods => ({ speed: me?.sp ?? 1, locked: !!me?.lk, tide: myEl === TIDE, gale: myEl === GALE });
+const modsNow: Mods = { speed: 1, locked: false, tide: false, gale: false };
+function mods(): Mods {
+  modsNow.speed = me?.sp ?? 1;
+  modsNow.locked = !!me?.lk;
+  modsNow.tide = myEl === TIDE;
+  modsNow.gale = myEl === GALE;
+  return modsNow;
+}
 
 /** One predicted step. Mirrors Sim.runCmd. */
-function advance(b: Body, c: LocalCmd) {
+function advance(b: Body, c: PredCmd) {
   const m = mods();
   if (c.kick) {
     if (c.cast === CAST_DODGE) applyImpulse(b, Math.hypot(c.mx, c.mz) > 0.1 ? Math.atan2(c.mx, c.mz) : c.yaw, DODGE.impulse, 0);
@@ -597,12 +627,12 @@ function advance(b: Body, c: LocalCmd) {
   stepBody(b, c, m, gen, fx.walls, STEP);
 }
 
-function spawn(id: number, mob: number, rank: number, x: number, y: number, z: number): Remote {
+function spawn(id: number, mob: number, rank: number, x: number, y: number, z: number, yaw: number): Remote {
   const info = ui.roster.get(id);
   const r: Remote = {
-    id, mob, buf: [], p: new THREE.Vector3(x, y, z), v: new THREE.Vector3(), yaw: 0, hp: 100, flags: 0, el: -1,
+    id, mob, ghost: new Ghost(x, y, z, yaw), heading: yaw, p: new THREE.Vector3(x, y, z), v: new THREE.Vector3(), yaw, hp: 100, flags: 0, el: -1,
     wick: mob < 0 ? new Wick(info?.look ?? { c: 0, h: 0 }) : null, cr: mob >= 0 ? new Creature(mob, rank) : null,
-    plate: new Plate(), seen: 0, step: 0,
+    plate: new Plate(),
   };
   r.wick?.setBanner(bannerOf(info));
   const root = (r.wick ?? r.cr)!.root;
@@ -610,16 +640,6 @@ function spawn(id: number, mob: number, rank: number, x: number, y: number, z: n
   scene.add(root, r.plate.sprite);
   remotes.set(id, r);
   return r;
-}
-function push(r: Remote, t: number, x: number, y: number, z: number, yaw: number, hp: number, flags: number) {
-  const last = r.buf[r.buf.length - 1];
-  // A teleport should not smear across the map.
-  if (last && Math.hypot(last.x - x, last.z - z) > 9) r.buf.length = 0;
-  r.buf.push({ t, x, y, z, yaw });
-  if (r.buf.length > 14) r.buf.shift();
-  r.hp = hp;
-  r.flags = flags;
-  r.seen = t;
 }
 function drop(r: Remote) {
   r.wick?.dispose();
@@ -645,7 +665,7 @@ function onEvent(e: Ev) {
       const r = remotes.get(a[0]);
       if (!r) return;
       const el = Math.floor(a[1] / SLOTS);
-      const yaw = r.buf.at(-1)?.yaw ?? r.yaw;
+      const yaw = r.heading;
       if (a[1] !== 99) {
         r.wick?.cast(moveAt(a[1]).pose, yaw);
         castSound(el, a[1] % SLOTS ? 1 : 0, distTo(r.p.x, r.p.z));
@@ -780,9 +800,11 @@ function aimFor(speed: number, gravity: number): { ay: number; ap: number; ad: n
   let ty = aimP.y;
   let tz = aimP.z;
   if (aimAt) {
-    // Lead a moving target: it is drawn slightly in the past, and shots take time.
+    // Lead a moving target: it is drawn in the past, our command takes time to arrive, and shots take time to fly.
+    // A move that lands at once needs none of that: the server judges it against what we were shown, up to a limit.
     const d = Math.hypot(aimAt.p.x - sx, aimAt.p.z - sz);
-    const lead = Math.min(0.6, (speed ? d / speed : 0) + 0.1) * 0.85;
+    const old = (playout.delay + (Number.isNaN(rtt) ? 0 : rtt) + STEP * 500) / 1000;
+    const lead = Math.min(0.6, speed ? d / speed + old : Math.max(0, old - REWIND_MAX_MS / 1000)) * 0.85;
     tx = aimAt.p.x + aimAt.v.x * lead;
     tz = aimAt.p.z + aimAt.v.z * lead;
     ty = aimAt.p.y + heightOf(aimAt.id) * 0.55;
@@ -803,82 +825,127 @@ function aimFor(speed: number, gravity: number): { ay: number; ap: number; ad: n
 
 // ----------------------------------------------------------------- local player
 
-function sampleStep() {
+const q127 = (n: number) => Math.round(clamp(n, -1, 1) * 127) / 127;
+const ready = (k: string, t: number) => (cds.get(k)?.end ?? 0) <= t;
+const isDead = () => !!me && (me.b[6] & F_DEAD) !== 0;
+const resting = (c: PredCmd) => !c.mx && !c.mz && !c.btn && !c.cast && (body.ground || body.swim) && Math.hypot(body.vx, body.vy, body.vz) < 0.05;
+
+/**
+ * What the keys ask for at this instant, written into `c`. It changes nothing,
+ * so it runs every frame to show where the step in progress is heading, and
+ * once more when the step ends to say what is actually sent.
+ */
+function decide(c: PredCmd, t: number) {
   const busy = !!ui.panelOpen || ui.chatOpen;
-  const dead = !!me && (me.b[6] & F_DEAD) !== 0;
-  const [ix, iy] = busy || dead ? [0, 0] : input.move();
+  const dead = isDead();
+  let ix = 0;
+  let iy = 0;
+  if (!busy && !dead) [ix, iy] = input.move();
   const fx0 = Math.sin(input.yaw);
   const fz0 = Math.cos(input.yaw);
-  const q = (n: number) => Math.round(clamp(n, -1, 1) * 127) / 127;
-  const mx = q(fx0 * iy - fz0 * ix);
-  const mz = q(fz0 * iy + fx0 * ix);
-  const t = nowS();
-  focus = Math.min(100, focus + FOCUS_REGEN * STEP * (me && me.og > 0 ? 2.2 : 1));
+  const mx = q127(fx0 * iy - fz0 * ix);
+  const mz = q127(fz0 * iy + fx0 * ix);
+  const moving = Math.hypot(mx, mz) > 0.1;
+  const along = moving ? Math.atan2(mx, mz) : input.yaw;
 
-  let cast = 0;
-  let kick = false;
-  let aim = { ay: input.yaw, ap: -input.pitch, ad: 20 };
-  const ready = (k: string) => (cds.get(k)?.end ?? 0) <= t;
+  c.cast = 0;
+  c.kick = false;
+  c.ay = input.yaw;
+  c.ap = -input.pitch;
+  c.ad = 20;
+  c.yaw = t > aimUntil && moving ? along : facing;
   if (!busy && !dead && me && !(me.lk && duelling)) {
-    if (input.wants(CAST_ULT) && me.gl >= 100) {
-      cast = CAST_ULT;
-      input.done(CAST_ULT);
-    } else if (input.wants(CAST_DODGE) && ready('dodge') && focus >= DODGE.cost && !me.lk && !body.swim) {
-      cast = CAST_DODGE;
-      kick = true;
-      input.done(CAST_DODGE);
-      cds.set('dodge', { end: t + DODGE.cd, seq: seq + 1 });
-      focus -= DODGE.cost;
-      fx.cast(99, body.x, body.y, body.z, Math.hypot(mx, mz) > 0.1 ? Math.atan2(mx, mz) : facing);
-      sfx('jump');
-      ui.castPulse(4);
+    if (input.wants(CAST_ULT) && me.gl >= 100) c.cast = CAST_ULT;
+    else if (input.wants(CAST_DODGE) && ready('dodge', t) && focus >= DODGE.cost && !me.lk && !body.swim) {
+      c.cast = CAST_DODGE;
+      c.kick = true;
     } else
-      for (const slot of [3, 2, 1, 0]) {
-        const key = `${myEl}:${slot}`;
+      for (let slot = 3; slot >= 0; slot--) {
         const mv = MOVES[myEl][slot];
-        if (!input.wants(slot) || !ready(key) || focus < mv.cost) continue;
-        cast = slot + 1;
-        input.done(slot);
-        aim = aimFor(mv.kind === 'shot' ? mv.speed! : 0, mv.gravity ?? 0);
-        if (mv.kind === 'dash' && !aimAt) aim.ay = Math.hypot(mx, mz) > 0.1 ? Math.atan2(mx, mz) : input.yaw;
-        if (mv.kind === 'blink') aim.ay = Math.hypot(mx, mz) > 0.1 ? Math.atan2(mx, mz) : input.yaw;
-        kick = mv.kind === 'dash' || mv.kind === 'blink';
-        cds.set(key, { end: t + mv.cd * (me.og > 0 ? OVERGLOW.cdMul : 1), seq: seq + 1 });
-        focus -= mv.cost;
-        focusSeq = seq + 1;
-        facing = aim.ay;
-        aimUntil = t + 0.42;
-        myWick.cast(mv.pose, aim.ay);
-        fx.cast(moveIndex(myEl, slot), myPos.x, myPos.y, myPos.z, aim.ay);
-        castSound(myEl, slot ? 1 : 0);
-        ui.castPulse(slot);
+        if (!input.wants(slot) || !ready(CD_KEYS[myEl][slot], t) || focus < mv.cost) continue;
+        c.cast = slot + 1;
+        const aim = aimFor(mv.kind === 'shot' ? mv.speed! : 0, mv.gravity ?? 0);
+        c.ay = (mv.kind === 'dash' && !aimAt) || mv.kind === 'blink' ? along : aim.ay;
+        c.ap = aim.ap;
+        c.ad = aim.ad;
+        c.kick = mv.kind === 'dash' || mv.kind === 'blink';
+        c.yaw = c.ay;
         break;
       }
   }
-  if (t > aimUntil && Math.hypot(mx, mz) > 0.1) facing = Math.atan2(mx, mz);
-  const btn = !busy && !dead && input.jump() ? BTN_JUMP : 0;
+  c.mx = mx;
+  c.mz = mz;
+  c.btn = !busy && !dead && input.jump() ? BTN_JUMP : 0;
+}
+
+/** A movement step has ended: settle what was asked for, act on it here at once, and send it. */
+function sampleStep(stepAt: number) {
+  const t = nowS();
+  focus = Math.min(100, focus + FOCUS_REGEN * STEP * (me && me.og > 0 ? 2.2 : 1));
+  const c = pred.next();
+  decide(c, t);
+  const moving = Math.hypot(c.mx, c.mz) > 0.1;
+  if (c.cast === CAST_ULT) input.done(CAST_ULT);
+  else if (c.cast === CAST_DODGE) {
+    input.done(CAST_DODGE);
+    cds.set('dodge', { end: t + DODGE.cd, seq: seq + 1 });
+    focus -= DODGE.cost;
+    fx.cast(99, body.x, body.y, body.z, moving ? Math.atan2(c.mx, c.mz) : facing);
+    sfx('jump');
+    ui.castPulse(4);
+  } else if (c.cast) {
+    const slot = c.cast - 1;
+    const mv = MOVES[myEl][slot];
+    input.done(slot);
+    cds.set(CD_KEYS[myEl][slot], { end: t + mv.cd * (me!.og > 0 ? OVERGLOW.cdMul : 1), seq: seq + 1 });
+    focus -= mv.cost;
+    focusSeq = seq + 1;
+    aimUntil = t + 0.42;
+    myWick.cast(mv.pose, c.ay);
+    fx.cast(moveIndex(myEl, slot), myPos.x, myPos.y, myPos.z, c.ay);
+    castSound(myEl, slot ? 1 : 0);
+    ui.castPulse(slot);
+  }
+  facing = c.yaw;
 
   // Standing still costs nothing: stop sending until something changes.
-  const idle = !mx && !mz && !btn && !cast && (body.ground || body.swim) && Math.hypot(body.vx, body.vy, body.vz) < 0.05;
-  still = idle ? still + 1 : 0;
-  prev = { x: body.x, y: body.y, z: body.z };
-  if (still > 12) return;
+  still = resting(c) ? still + 1 : 0;
+  if (still > 12) {
+    pred.rest();
+    return flush();
+  }
 
-  // Pass the aim through the wire format first so both sides step from identical numbers.
-  const wire = packCmd({ seq: ++seq, mx, mz, yaw: facing, btn, cast, ...aim });
-  const c: LocalCmd = { seq, mx, mz, yaw: wire[3] / 1000, btn, cast, ay: wire[6] / 1000, ap: wire[7] / 1000, ad: wire[8] / 10, kick };
+  // Step from the numbers the server will read, not the ones we sampled, so both sides agree exactly.
+  c.seq = ++seq;
+  Object.assign(c, quantCmd(c));
   const air = !body.ground;
-  if (!dead) advance(body, c);
-  if (!air && !body.ground && btn) sfx('jump');
-  pending.push(c);
-  if (pending.length > 90) pending.shift();
-  outbox.push(wire);
-  if (outbox.length >= 2 || cast) flush();
+  pred.commit(c, !isDead());
+  if (!air && !body.ground && c.btn) sfx('jump');
+  outbox.push(c);
+  outClock = stepAt;
+  outView = playout.rt;
+  flush();
 }
+
+/**
+ * Commands go out as soon as they are made, 30 times a second. If the socket
+ * is still holding earlier ones, sending more only lengthens the queue, so they
+ * wait here and leave together.
+ */
 function flush() {
-  if (!outbox.length) return;
-  send({ t: 'i', c: outbox });
-  outbox = [];
+  const n = outbox.length;
+  if (!n) return;
+  if (!link) {
+    outbox.length = 0;
+    return;
+  }
+  if (link.busy() && n < MAX_CMDS) return;
+  const view = Number.isNaN(outView) ? 0 : Math.round(outView);
+  for (let i = 0; i < n; i += MAX_CMDS) {
+    const to = Math.min(n, i + MAX_CMDS);
+    link.input(outbox, i, to, Math.round(outClock - (n - to) * STEP * 1000), view);
+  }
+  outbox.length = 0;
 }
 
 // ------------------------------------------------------------------------ loop
@@ -886,7 +953,7 @@ function flush() {
 let last = performance.now();
 let time = 0;
 let mapIn = 0;
-let pingIn = 5;
+let pingIn = 0;
 let fps = 60;
 let autoQ = (localStorage.getItem('ww.quality') ?? 'auto') === 'auto';
 let slow = 0;
@@ -911,6 +978,7 @@ function devFrame([x, z, up, yaw, pitch, ahead]: NonNullable<typeof devCam>, dt:
 }
 
 const gaze = new THREE.Vector3();
+let readyShown = '';
 function update(now: number) {
   const raw = (now - last) / 1000;
   // A timer and an animation frame can report times out of order; never step backwards.
@@ -918,11 +986,12 @@ function update(now: number) {
   last = now;
   time += dt;
   wind.value = time;
-  if (raw > 0 && raw < 0.5) fps += (1 / Math.max(0.001, raw) - fps) * 0.04;
+  // Averaged over about half a second whatever the refresh rate.
+  if (raw > 0 && raw < 0.5) fps += (1 / Math.max(0.001, raw) - fps) * (1 - Math.exp(-raw * 2.4));
   tuneQuality(dt);
 
   if (import.meta.env.DEV && devCam) devFrame(devCam, dt);
-  else if (playing) playFrame(dt);
+  else if (playing) playFrame(dt, now);
   else titleFrame(dt);
 
   const night = sky.night;
@@ -930,9 +999,11 @@ function update(now: number) {
   sky.update(playing ? Date.now() + epochOff : null, camera.position, myPos, camera.getWorldDirection(gaze), time);
   const left = terrain.update(myPos, camera.position, playing ? 5 : 14);
   far.update(myPos.x, myPos.z, playing ? 1.5 : 10);
-  document.body.dataset.ready = left ? '' : '1';
+  const isReady = left ? '' : '1';
+  if (isReady !== readyShown) document.body.dataset.ready = readyShown = isReady;
   places.update(myPos.x, myPos.z, time);
-  if (Math.random() < 0.5) fx.motes(camera.position, night);
+  // As many a second at 240 Hz as at 60.
+  if (Math.random() < dt * 30) fx.motes(camera.position, night);
   fx.update(dt, myPos);
   const el = ELEMENTS[myEl];
   lamp.color.setHex(el.color);
@@ -966,29 +1037,40 @@ function titleFrame(dt: number) {
 }
 
 const tmp = new THREE.Vector3();
-function playFrame(dt: number) {
+const want: PredCmd = { seq: 0, mx: 0, mz: 0, yaw: 0, btn: 0, cast: 0, ay: 0, ap: 0, ad: 0, kick: false };
+const motion = { vx: 0, vy: 0, vz: 0, yaw: 0, flags: 0 };
+function playFrame(dt: number, now: number) {
+  // Movement runs in fixed steps however fast the screen refreshes. While the
+  // connection is down nothing can be sent, so nothing moves.
   acc = Math.min(acc + dt, STEP * 6);
   while (acc >= STEP) {
     acc -= STEP;
-    if (me) sampleStep();
+    if (me && link) sampleStep(now - acc * 1000);
   }
   pingIn -= dt;
   if (pingIn < 0) {
-    pingIn = 5;
-    flush();
-    send({ t: 'ping', c: Math.round(performance.now()) });
+    pingIn = 1;
+    send({ t: 'ping', c: Math.round(performance.now() * 10) / 10 });
   }
 
-  const k = acc / STEP;
-  err.multiplyScalar(Math.exp(-dt * 11));
-  const px = lerp(prev.x, body.x, k) + err.x;
-  const py = lerp(prev.y, body.y, k) + err.y;
-  const pz = lerp(prev.z, body.z, k) + err.z;
-  myPos.set(px, Math.max(py, gen.groundAt(px, pz) - 0.05), pz);
+  // Draw part of the way into the step in progress, towards where it will end if the keys stay as they are.
+  let ahead: PredCmd | null = null;
+  if (me && link && !isDead()) {
+    decide(want, nowS());
+    if (want.kick) Object.assign(want, quantCmd(want));
+    if (!(still >= 12 && resting(want))) ahead = want;
+  }
+  pred.frame(acc / STEP, dt, ahead);
+  myPos.set(pred.x, Math.max(pred.y, gen.groundAt(pred.x, pred.z) - 0.05), pred.z);
   const flags = me ? me.b[6] : F_GROUND;
   const live = (flags & ~(F_GROUND | F_GLIDE | F_SWIM)) | (body.ground ? F_GROUND : 0) | (body.glide ? F_GLIDE : 0) | (body.swim ? F_SWIM : 0);
   myWick.root.position.copy(myPos);
-  myWick.update(dt, { vx: body.vx, vy: body.vy, vz: body.vz, yaw: facing, flags: live }, time);
+  motion.vx = body.vx;
+  motion.vy = body.vy;
+  motion.vz = body.vz;
+  motion.yaw = facing;
+  motion.flags = live;
+  myWick.update(dt, motion, time);
   statusFx(live, myPos, dt);
   if (body.ground && Math.hypot(body.vx, body.vz) > 4) {
     stepDust += dt * Math.hypot(body.vx, body.vz);
@@ -998,8 +1080,8 @@ function playFrame(dt: number) {
     }
   }
 
-  // Everyone else is drawn a tenth of a second in the past, between two known positions.
-  const rt = performance.now() + (clock ?? 0) - 105;
+  // Everyone else is drawn a moment in the past, between two positions the server gave us.
+  const rt = playout.frame(now, dt * 1000);
   for (const r of remotes.values()) drawRemote(r, rt, dt);
 
   // Camera
@@ -1029,6 +1111,7 @@ function playFrame(dt: number) {
   findAim();
 
   hud(dt);
+  netStat(dt);
 }
 let curDist = 6.4;
 
@@ -1041,28 +1124,25 @@ function statusFx(flags: number, p: THREE.Vector3, dt: number) {
 }
 
 function drawRemote(r: Remote, rt: number, dt: number) {
-  const b = r.buf;
-  while (b.length > 2 && b[1].t <= rt) b.shift();
-  const a = b[0];
-  const c = b[1] ?? a;
-  const span = c.t - a.t;
-  const k = span > 0 ? clamp((rt - a.t) / span, 0, 1.6) : 1;
-  tmp.set(lerp(a.x, c.x, k), lerp(a.y, c.y, k), lerp(a.z, c.z, k));
-  if (dt > 0) r.v.lerp(at.copy(tmp).sub(r.p).divideScalar(dt), Math.min(1, dt * 14));
-  r.p.copy(tmp);
-  let dy = (c.yaw - r.yaw) % (Math.PI * 2);
-  if (dy > Math.PI) dy -= Math.PI * 2;
-  if (dy < -Math.PI) dy += Math.PI * 2;
-  r.yaw += dy * Math.min(1, dt * 12);
+  const g = r.ghost;
+  g.draw(rt, dt, known);
+  if (dt > 0) r.v.lerp(at.set(g.x, g.y, g.z).sub(r.p).divideScalar(dt), 1 - Math.exp(-dt * 14));
+  r.p.set(g.x, g.y, g.z);
+  r.yaw += turnTo(r.yaw, g.yaw) * (1 - Math.exp(-dt * 12));
   const speed = Math.hypot(r.v.x, r.v.z);
   const dist = distTo(r.p.x, r.p.z);
   statusFx(r.flags, r.p, dt);
   if (r.wick) {
     r.wick.root.position.copy(r.p);
-    r.wick.update(dt, { vx: r.v.x, vy: r.v.y, vz: r.v.z, yaw: c.yaw, flags: r.flags }, time);
+    motion.vx = r.v.x;
+    motion.vy = r.v.y;
+    motion.vz = r.v.z;
+    motion.yaw = g.yaw;
+    motion.flags = r.flags;
+    r.wick.update(dt, motion, time);
     const info = ui.roster.get(r.id);
     const mate = !!info?.tag && info.tag === ui.roster.get(myId)?.tag;
-    r.plate.set(info?.name ?? '', info?.tag ?? '', '#' + (GUILD_COLORS[info?.col ?? 0] ?? 0).toString(16).padStart(6, '0'), r.hp, mate ? '#6fd89a' : hostile(r) ? '#e5533a' : '#ffd98a', true);
+    r.plate.set(info?.name ?? '', info?.tag ?? '', GUILD_COLORS[info?.col ?? 0] ?? 0, r.hp, mate ? '#6fd89a' : hostile(r) ? '#e5533a' : '#ffd98a', true);
     r.plate.sprite.position.set(r.p.x, r.p.y + 2.65, r.p.z);
     r.plate.sprite.visible = dist < 70 && !(r.flags & F_DEAD);
   } else {
@@ -1070,7 +1150,7 @@ function drawRemote(r: Remote, rt: number, dt: number) {
     r.cr!.root.position.copy(r.p);
     r.cr!.root.rotation.y = r.yaw;
     r.cr!.update(dt, speed, r.flags, time);
-    r.plate.set(r.mob === DUMMY ? '' : def.name, '', '#fff', r.hp, '#ff5fa2', r.hp < 100);
+    r.plate.set(r.mob === DUMMY ? '' : def.name, '', 0xffffff, r.hp, '#ff5fa2', r.hp < 100);
     r.plate.sprite.position.set(r.p.x, r.p.y + def.height + 0.7, r.p.z);
     r.plate.sprite.visible = dist < 40 && r.hp < 100 && r.mob !== NIGHTMAW;
   }
@@ -1081,15 +1161,18 @@ function drawRemote(r: Remote, rt: number, dt: number) {
 
 let promptIn = 0;
 let promptText: string | null = null;
+const cdPairs: [number, number][] = [[0, 0], [0, 0], [0, 0], [0, 0], [0, 0]];
 function hud(dt: number) {
   if (!me) return;
   hurtK = Math.max(0, hurtK - dt * 1.6);
   ui.hurt(Math.max(hurtK, me.hp > 0 && me.hp / me.mh < 0.3 ? 0.3 + Math.sin(time * 5) * 0.1 : 0));
   const t = nowS();
   const og = me.og > 0 ? OVERGLOW.cdMul : 1;
-  const pairs = MOVES[myEl].map((m, i) => [Math.max(0, (cds.get(`${myEl}:${i}`)?.end ?? 0) - t), m.cd * og] as [number, number]);
-  pairs.push([Math.max(0, (cds.get('dodge')?.end ?? 0) - t), DODGE.cd]);
-  ui.vitals(me, focus, myEl, pairs);
+  for (let i = 0; i < 5; i++) {
+    cdPairs[i][0] = Math.max(0, (cds.get(i < 4 ? CD_KEYS[myEl][i] : 'dodge')?.end ?? 0) - t);
+    cdPairs[i][1] = i < 4 ? MOVES[myEl][i].cd * og : DODGE.cd;
+  }
+  ui.vitals(me, focus, myEl, cdPairs);
   if (deadBy !== null) ui.down(deadBy, deadUntil - t);
   if (boss) {
     const d = distTo(boss.x, boss.z);
@@ -1117,6 +1200,40 @@ function hud(dt: number) {
   }
 }
 
+// ------------------------------------------------------------ connection readout
+
+// A small line in the corner: P shows and hides it. Written twice a second, never per frame.
+const netEl = document.createElement('div');
+netEl.id = 'netstat';
+netEl.hidden = true;
+document.body.append(netEl);
+let netOn = (localStorage.getItem('ww.net') ?? (new URLSearchParams(location.search).has('net') ? '1' : '0')) === '1';
+let rtt = NaN;
+let pongs = 0;
+let statIn = 0;
+let statBytes = 0;
+let statAt = 0;
+function showNet(on: boolean) {
+  netOn = on;
+  localStorage.setItem('ww.net', on ? '1' : '0');
+  statIn = 0;
+}
+function netStat(dt: number) {
+  const show = netOn && playing;
+  if (netEl.hidden === show) netEl.hidden = !show;
+  statIn -= dt;
+  if (!show || statIn > 0) return;
+  statIn = 0.5;
+  const now = performance.now();
+  const total = traffic.down + traffic.up;
+  const kb = statAt ? ((total - statBytes) / 1024 / (now - statAt)) * 1000 : 0;
+  statBytes = total;
+  statAt = now;
+  const ping = solo ? 'practice' : Number.isNaN(rtt) ? 'ping ...' : `ping ${Math.round(rtt)} ms`;
+  const text = `${ping} · others ${Math.round(playout.delay)} ms behind · ${Math.round(playout.rate)}/s · ${kb.toFixed(1)} kB/s${isClean(shaping) ? '' : ` · pretending ${shaping.lag}/${shaping.jitter}/${shaping.loss}`}`;
+  if (netEl.textContent !== text) netEl.textContent = text;
+}
+
 // ----------------------------------------------------------------------- start
 
 const savedQ = localStorage.getItem('ww.quality');
@@ -1128,7 +1245,7 @@ if (import.meta.env.DEV)
   Object.assign(window, {
     __ww: {
       get state() {
-        return { boss, playing, myId, me, body, pos: myPos.toArray(), fps, level, remotes: [...remotes.values()].map((r) => ({ id: r.id, mob: r.mob, hp: r.hp, flags: r.flags, x: r.p.x, z: r.p.z })), err: err.length(), pending: pending.length, calls: renderer.info.render };
+        return { boss, playing, myId, me, body, pos: myPos.toArray(), fps, level, remotes: [...remotes.values()].map((r) => ({ id: r.id, mob: r.mob, hp: r.hp, flags: r.flags, x: r.p.x, y: r.p.y, z: r.p.z })), miss: pred.miss, pending: pred.waiting, net: { rtt, delay: playout.delay, rate: playout.rate, down: traffic.down, up: traffic.up }, calls: renderer.info.render };
       },
       input,
       ui,
