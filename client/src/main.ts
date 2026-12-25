@@ -32,6 +32,7 @@ import { isClean } from './netsim.ts';
 import { Places } from './places.ts';
 import { Post, type PostQuality } from './post.ts';
 import { Predictor, type PredCmd } from './predict.ts';
+import { captureError, initSentry } from './sentry.ts';
 import { Sky } from './sky.ts';
 import { Terrain, type Quality } from './terrain.ts';
 import { Ui, type Saved } from './ui.ts';
@@ -39,7 +40,11 @@ import { Wick } from './wick.ts';
 
 // ------------------------------------------------------------------ renderer
 
+initSentry('wickwild', realmName());
 const canvas = document.getElementById('view') as HTMLCanvasElement;
+canvas.addEventListener('webglcontextlost', () => {
+  captureError(new Error('WebGL context lost'), { surface: 'wickwild', realm: realmName() });
+});
 // The picture is smoothed and toned in post.ts, so the canvas itself needs neither.
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
 renderer.shadowMap.enabled = true;
@@ -151,6 +156,7 @@ let epochOff = 0;
 let deadUntil = 0;
 let deadBy: string | null = null;
 let hurtK = 0;
+let hitStop = 0;
 let boss: { x: number; z: number; hp: number; name: string; place: string } | null = null;
 let beacons = new Map<string, BeaconView>();
 let duelling = false;
@@ -769,6 +775,8 @@ function onEvent(e: Ev) {
         remotes.get(a[0])?.cr?.hit();
         if (a[2] === myId) {
           float(String(a[1]), p, '', a[3] >= 0 ? new THREE.Color(ELEMENTS[a[3]].pale).getStyle() : '');
+          fx.shake = Math.min(1, fx.shake + Math.min(0.24, 0.08 + a[1] / 140));
+          hitStop = Math.max(hitStop, 0.042);
           ui.hitMark();
           sfx('hit');
         }
@@ -1177,7 +1185,8 @@ function playFrame(dt: number, now: number) {
   motion.vz = body.vz;
   motion.yaw = facing;
   motion.flags = live;
-  myWick.update(dt, motion, time);
+  hitStop = Math.max(0, hitStop - dt);
+  myWick.update(hitStop > 0 ? dt * 0.1 : dt, motion, time);
   statusFx(myId, live, myPos, dt, 1.9);
   if (body.ground && Math.hypot(body.vx, body.vz) > 4) {
     stepDust += dt * Math.hypot(body.vx, body.vz);

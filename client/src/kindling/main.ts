@@ -12,6 +12,7 @@ import {
 import { castSound, getVolume, setNight, setVolume, sfx, unlock } from '../audio.ts';
 import { css, EL_ICON, h, icon } from '../dom.ts';
 import { realmName, SERVER } from '../net.ts';
+import { initSentry } from '../sentry.ts';
 import { Board } from './board.ts';
 import { GOAL_TEXT, Hud, SPENDS, type Chip } from './hud.ts';
 import { online, solo, type MapEvents, type MapLink } from './link.ts';
@@ -19,6 +20,7 @@ import { Marks, type View } from './marks.ts';
 
 // The Kindling's page: who is playing, what the last word from the room was, and what a tap means.
 
+initSentry('kindling', realmName());
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const boardEl = $<HTMLCanvasElement>('board');
 const marksEl = $<HTMLCanvasElement>('marks');
@@ -679,7 +681,7 @@ function update(now: number) {
     if (phase !== 'over' && lastTick > 0 && lastTick <= 3) sfx('count');
   }
   hud.art((artAt - beat) / BEATS, phase === 'play' && ends - beat > 390 * BEATS ? ART_FROM_S : ART_S, aiming);
-  hud.results(phase === 'over' ? standings : null, you, colors, left);
+  hud.results(phase === 'over' ? standings : null, you, colors, left, (title, subtitle) => board.renderCard(owner, colors, standings!, you, title, subtitle));
   hud.net(netOn ? (mode === 'solo' ? 'against bots, in this tab' : `ping ${Number.isNaN(rtt) ? '...' : Math.round(rtt)} ms`) : '');
   tip();
 }

@@ -104,13 +104,14 @@ export class Places {
     const bulb = cyl(0.26, 0.2, 0.46, 6);
     const cord = cyl(0.012, 0.012, 1, 3).translate(0, 0.5, 0);
     const cordMat = new THREE.MeshLambertMaterial({ color: 0x3a2e3c });
+    const paperMats = PAPER.map((c) => surfaced(new THREE.MeshLambertMaterial({ color: c, emissive: c, emissiveIntensity: 0.9, flatShading: true }), LAYER.paper));
     for (let i = 0; i < 22; i++) {
       const a = i * 2.4;
       const d = 1.8 + (i % 5) * 0.85;
       const len = 1.4 + r() * 3;
       const g = new THREE.Group();
       g.position.set(Math.sin(a) * d, y + 8.8, Math.cos(a) * d);
-      const l = new THREE.Mesh(bulb, glow(PAPER[i % PAPER.length], 1.25));
+      const l = new THREE.Mesh(bulb, paperMats[i % paperMats.length]);
       l.position.y = -len;
       const c = new THREE.Mesh(cord, cordMat);
       c.scale.y = len;

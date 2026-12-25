@@ -1,6 +1,5 @@
-import { CELLS, N, SEATS } from '../../../shared/kindling.ts';
+import { CELLS, N, SEATS, type Field, type Standing } from '../../../shared/kindling.ts';
 import { PX, type PaintJob } from './paint.worker.ts';
-import type { Field } from '../../../shared/kindling.ts';
 
 // Draws the ground and everyone's light on it, on the graphics card. The page hands it who
 // owns each cell; everything about how a border looks, spreads and glows happens in the shader.
@@ -290,6 +289,137 @@ export class Board {
     gl.uniform1f(u.uYou, this.you || 999);
     gl.uniform1f(u.uPainted, this.painted);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  /** Renders a shareable 960x540 PNG summary card directly from the final cell ownership. */
+  renderCard(owner: Uint8Array, colors: number[], list: Standing[], you: number, title: string, subtitle: string): HTMLCanvasElement {
+    const W = 960;
+    const H = 540;
+    const cv = document.createElement('canvas');
+    cv.width = W;
+    cv.height = H;
+    const ctx = cv.getContext('2d')!;
+    const hex = (c: number) => '#' + c.toString(16).padStart(6, '0');
+
+    // Warm dark ink frame
+    ctx.fillStyle = '#171228';
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#241b3d';
+    ctx.fillRect(16, 16, W - 32, H - 32);
+
+    // Map snapshot on the left
+    const mapSize = 468;
+    const mx = 36;
+    const my = 36;
+    const off = document.createElement('canvas');
+    off.width = N;
+    off.height = N;
+    const octx = off.getContext('2d')!;
+    const img = octx.createImageData(N, N);
+    const data = img.data;
+    const ground = this.field?.ground;
+    for (let y = 0; y < N; y++) {
+      for (let x = 0; x < N; x++) {
+        const c = y * N + x;
+        const p = c * 4;
+        const id = owner[c];
+        if (id > 0) {
+          const col = colors[id] ?? 0xffffff;
+          const border =
+            (x > 0 && owner[c - 1] !== id) ||
+            (x + 1 < N && owner[c + 1] !== id) ||
+            (y > 0 && owner[c - N] !== id) ||
+            (y + 1 < N && owner[c + N] !== id);
+          const k = border ? 1.15 : id === you ? 1.0 : 0.88;
+          data[p] = Math.min(255, ((col >> 16) & 255) * k);
+          data[p + 1] = Math.min(255, ((col >> 8) & 255) * k);
+          data[p + 2] = Math.min(255, (col & 255) * k);
+          data[p + 3] = 255;
+        } else if (ground && !ground[c]) {
+          // Blocked water / cliff
+          data[p] = 22;
+          data[p + 1] = 20;
+          data[p + 2] = 36;
+          data[p + 3] = 255;
+        } else {
+          // Neutral parchment ground
+          data[p] = 74;
+          data[p + 1] = 66;
+          data[p + 2] = 86;
+          data[p + 3] = 255;
+        }
+      }
+    }
+    octx.putImageData(img, 0, 0);
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(off, mx, my, mapSize, mapSize);
+    ctx.imageSmoothingEnabled = true;
+
+    // Subtle map frame & landmark glints
+    ctx.strokeStyle = '#f4e8cc55';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(mx, my, mapSize, mapSize);
+    if (this.field) {
+      for (const m of this.field.marks) {
+        const px = mx + ((m.cell % N) / N) * mapSize;
+        const py = my + (Math.floor(m.cell / N) / N) * mapSize;
+        ctx.beginPath();
+        ctx.arc(px, py, m.kind === 'beacon' ? 4.5 : 3.2, 0, Math.PI * 2);
+        ctx.fillStyle = m.kind === 'beacon' ? '#ffd97d' : m.kind === 'shrine' ? '#8fe8ff' : '#ff7ab8';
+        ctx.fill();
+        ctx.strokeStyle = '#171228cc';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      }
+    }
+
+    // Right column: title, standings bars, footer
+    const rx = mx + mapSize + 34;
+    const rw = W - rx - 36;
+    ctx.fillStyle = '#f4e8cc';
+    ctx.font = '700 18px system-ui, -apple-system, sans-serif';
+    ctx.fillText('THE KINDLING', rx, 66);
+
+    ctx.font = '900 38px system-ui, -apple-system, sans-serif';
+    ctx.fillStyle = '#ffd97d';
+    ctx.fillText(title.length > 20 ? title.slice(0, 19) + '…' : title, rx, 114, rw);
+
+    ctx.font = '500 18px system-ui, -apple-system, sans-serif';
+    ctx.fillStyle = '#e7dcc5cc';
+    ctx.fillText(subtitle, rx, 146, rw);
+
+    const mine = list.findIndex((s) => s.id === you);
+    const shown = list.slice(0, 5);
+    if (mine > 4) shown.push(list[mine]);
+    const maxShare = Math.max(0.05, ...shown.map((s) => Math.max(s.share, s.best * 0.25)));
+
+    let rowY = 186;
+    shown.forEach((s) => {
+      const rank = list.indexOf(s) + 1;
+      const isYou = s.id === you;
+      ctx.fillStyle = isYou ? '#ffd97d28' : '#17122888';
+      ctx.fillRect(rx, rowY, rw, 44);
+      ctx.fillStyle = hex(colors[s.id] ?? 0xffffff);
+      ctx.fillRect(rx, rowY, 8, 44);
+      const frac = Math.min(1, s.share / maxShare);
+      ctx.fillStyle = hex(colors[s.id] ?? 0xffffff) + '38';
+      ctx.fillRect(rx + 8, rowY, (rw - 8) * frac, 44);
+
+      ctx.fillStyle = isYou ? '#ffd97d' : '#f4e8cc';
+      ctx.font = '700 17px system-ui, -apple-system, sans-serif';
+      ctx.fillText(`${rank}. ${s.name}`, rx + 20, rowY + 28, rw - 110);
+
+      ctx.textAlign = 'right';
+      ctx.font = '700 16px system-ui, -apple-system, sans-serif';
+      ctx.fillText(s.share ? `${(s.share * 100).toFixed(1)}%` : `best ${(s.best * 100).toFixed(1)}%`, rx + rw - 14, rowY + 28);
+      ctx.textAlign = 'left';
+      rowY += 50;
+    });
+
+    ctx.fillStyle = '#e7dcc588';
+    ctx.font = '600 14px system-ui, -apple-system, sans-serif';
+    ctx.fillText('wickwild-six.vercel.app/kindling/', rx, H - 40);
+    return cv;
   }
 }
 

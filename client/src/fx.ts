@@ -6,6 +6,7 @@ import {
 import type { WorldGen } from '../../shared/world.ts';
 import { surfaced } from './detail.ts';
 import { box, build, cone, cyl, dode, ico } from './geo.ts';
+import { LAYER } from './surface/index.ts';
 
 const V = THREE.Vector3;
 const at = new V();
@@ -212,16 +213,17 @@ const brandGeo = new THREE.TorusGeometry(0.3, 0.06, 4, 8);
 // What hangs over a branded head: a ring standing on edge with a coal in it, big enough to read across a fight.
 const sigilGeo = build([{ g: new THREE.TorusGeometry(0.4, 0.07, 4, 6), c: 0xffffff }, { g: ico(0.14, 0), c: 0xffffff }], 3);
 const sigilMat = bright(0xff8a30, 2.4);
-const shardGeo = build([{ g: cone(0.5, 2.6, 5), c: 0xbfe9ff, r: [Math.PI, 0, 0], j: 0.12 }], 8);
+const shardGeo = build([{ g: cone(0.5, 2.6, 5), c: 0xbfe9ff, m: 'frost', r: [Math.PI, 0, 0], j: 0.12 }], 8);
 const jarGeo = build([
-  { g: cyl(0.34, 0.42, 0.14, 6), c: 0x2a2233, p: [0, 0.07, 0] },
-  { g: cyl(0.2, 0.3, 0.16, 6), c: 0x2a2233, p: [0, 1.18, 0] },
-  { g: cyl(0.06, 0.06, 0.5, 4), c: 0xf2b33d, p: [0, 1.5, 0] },
-  ...[0, 1, 2, 3].map((i) => ({ g: cyl(0.025, 0.025, 1, 4), c: 0x2a2233, p: [Math.sin(i * 1.57) * 0.36, 0.62, Math.cos(i * 1.57) * 0.36] as [number, number, number] })),
+  { g: cyl(0.34, 0.42, 0.14, 6), c: 0x2a2233, m: 'iron', p: [0, 0.07, 0] },
+  { g: cyl(0.2, 0.3, 0.16, 6), c: 0x2a2233, m: 'iron', p: [0, 1.18, 0] },
+  { g: cyl(0.06, 0.06, 0.5, 4), c: 0xf2b33d, m: 'iron', p: [0, 1.5, 0] },
+  ...[0, 1, 2, 3].map((i) => ({ g: cyl(0.025, 0.025, 1, 4), c: 0x2a2233, m: 'iron' as const, p: [Math.sin(i * 1.57) * 0.36, 0.62, Math.cos(i * 1.57) * 0.36] as [number, number, number] })),
 ], 12);
 const jarGlassGeo = cyl(0.3, 0.36, 0.96, 6);
+const jarGlassMat = surfaced(new THREE.MeshLambertMaterial({ color: 0x8a66ff, emissive: 0x3b2080, emissiveIntensity: 0.8, transparent: true, opacity: 0.55, depthWrite: false, flatShading: true }), LAYER.frost);
 const GLOAM = 0xff5fa2;
-const warn = (opacity: number) => new THREE.MeshBasicMaterial({ color: GLOAM, transparent: true, opacity, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -4 });
+const warn = (opacity: number, color = GLOAM) => new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -4 });
 
 /** Looks up where a unit is standing. Returns its height, or 0 when it is not on screen. */
 export interface Anchor {
@@ -510,16 +512,44 @@ export class Fx {
         o.add(t);
       }
     } else disc(c, el === EMBER ? 0.28 : el === TIDE ? 0.4 : 0.16);
+    if (delay > 0) this.warnRing(-Math.abs(id) - 1, x, y, z, r, delay, c);
     this.scene.add(o);
     this.zones.push({ id, move, owner, p: o.position, vx, vz, r, delay, ttl, o, acc: 0 });
   }
 
+  /** Element-colored ground telegraph that fills until a delayed strike lands. */
+  private warnRing(id: number, x: number, y: number, z: number, r: number, delay: number, color: number) {
+    const o = new THREE.Group();
+    o.position.set(x, y, z);
+    const base = new THREE.Mesh(discGeo, warn(0.18, color));
+    base.scale.setScalar(r);
+    base.position.y = 0.13;
+    const fill = new THREE.Mesh(discGeo, warn(0.46, color));
+    fill.position.y = 0.16;
+    const edge = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(1.8), transparent: true, opacity: 0.95, depthWrite: false }));
+    edge.scale.setScalar(r);
+    edge.position.y = 0.2;
+    o.add(base, fill, edge);
+    this.prop(id, o, delay + 0.14, (t) => {
+      const k = Math.min(1, t / delay);
+      fill.scale.setScalar(Math.max(0.01, r * k));
+      if (t >= delay) {
+        const out = 1 - Math.min(1, (t - delay) / 0.14);
+        (base.material as THREE.MeshBasicMaterial).opacity = 0.18 * out;
+        (fill.material as THREE.MeshBasicMaterial).opacity = 0.46 * out;
+        (edge.material as THREE.MeshBasicMaterial).opacity = 0.95 * out;
+      }
+    });
+  }
+
   /** The server cut something short: a trap sprung, a line snapped, a jar replaced. */
   end(id: number) {
-    const p = this.props.get(id);
-    if (p) {
-      p.o.removeFromParent();
-      this.props.delete(id);
+    for (const k of [id, -Math.abs(id) - 1]) {
+      const p = this.props.get(k);
+      if (p) {
+        p.o.removeFromParent();
+        this.props.delete(k);
+      }
     }
     this.zones = this.zones.filter((z) => z.id !== id || (z.o.removeFromParent(), false));
     this.tethers = this.tethers.filter((t) => t.id !== id || (t.o.removeFromParent(), false));
@@ -667,7 +697,7 @@ export class Fx {
     o.position.set(x, y, z);
     const frame = new THREE.Mesh(jarGeo, solid);
     frame.castShadow = true;
-    const glass = new THREE.Mesh(jarGlassGeo, new THREE.MeshBasicMaterial({ color: 0x8a66ff, transparent: true, opacity: 0.45, depthWrite: false }));
+    const glass = new THREE.Mesh(jarGlassGeo, jarGlassMat.clone());
     glass.position.y = 0.62;
     const core = new THREE.Mesh(ico(0.17, 0), bright(0xf0e4ff, 2.6));
     core.position.y = 0.62;

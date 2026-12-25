@@ -246,17 +246,34 @@ export class Hud {
     say(this.netEl, t);
   }
 
-  results(list: Standing[] | null, you: number, colors: number[], left = 0) {
+  results(list: Standing[] | null, you: number, colors: number[], left = 0, card?: (title: string, subtitle: string) => HTMLCanvasElement | null) {
     if (!list) return seen(this.over, false);
     if (this.over.hidden) {
       const mine = list.findIndex((s) => s.id === you);
       const won = list[0].id === you;
+      const title = won ? 'The wild is yours' : `${list[0].name} lit the most`;
+      const subtitle = won ? `You held ${(list[0].share * 100).toFixed(0)}% of the ground.` : mine < 0 ? '' : `You came ${nth(mine + 1)} of ${list.length}.`;
       const line = (s: Standing, i: number) => h('li', { c: css(colors[s.id]), class: s.id === you ? 'you' : '' }, h('i', {}, String(i + 1)), h('span', {}, s.name), h('em', {}, s.share ? `${(s.share * 100).toFixed(1)}%` : `out, held ${(s.best * 100).toFixed(1)}%`));
+      const snap = card?.(title, subtitle) ?? null;
+      const saveBtn = snap
+        ? h('button', {
+            class: 'btn small hot',
+            type: 'button',
+            onclick: () => {
+              const a = document.createElement('a');
+              a.download = 'kindling-round.png';
+              a.href = snap.toDataURL('image/png');
+              a.click();
+            },
+          }, 'Save card')
+        : null;
+      if (snap) snap.className = 'end-card';
       this.over.replaceChildren(h('div', { class: 'sheet' },
-        h('h2', {}, won ? 'The wild is yours' : `${list[0].name} lit the most`),
-        h('p', {}, won ? `You held ${(list[0].share * 100).toFixed(0)}% of the ground.` : mine < 0 ? '' : `You came ${nth(mine + 1)} of ${list.length}.`),
+        h('h2', {}, title),
+        h('p', {}, subtitle),
+        snap ?? '',
         h('ol', {}, ...list.slice(0, 5).map(line), ...(mine > 4 ? [line(list[mine], mine)] : [])),
-        h('p', { class: 'next' }, this.count2)));
+        h('div', { class: 'over-acts' }, saveBtn ?? '', h('p', { class: 'next' }, this.count2))));
     }
     seen(this.over, true);
     say(this.count2, `A new stretch of the wild in ${Math.max(0, Math.ceil(left))}`);

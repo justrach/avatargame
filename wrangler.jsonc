@@ -3,6 +3,8 @@
   "name": "wickwild-server",
   "main": "server/worker.ts",
   "compatibility_date": "2026-12-01",
+  "upload_source_maps": true,
+  "version_metadata": { "binding": "CF_VERSION_METADATA" },
   "durable_objects": {
     "bindings": [
       { "name": "REALM", "class_name": "Realm" },
@@ -17,7 +19,10 @@
     // Only the live site may connect. Separate several addresses with commas; empty allows any.
     "ALLOWED_ORIGINS": "https://wickwild-six.vercel.app",
     // Where signed-in players are checked and saved. Not a secret: the site is built with the same address.
-    "CONVEX_SITE_URL": "https://flexible-kiwi-283.convex.site"
+    "CONVEX_SITE_URL": "https://flexible-kiwi-283.convex.site",
+    // Optional Sentry DSN for error and trace capture (not a secret; leave empty to disable).
+    // Local dev overrides this from .env.local.
+    "SENTRY_DSN": "https://782bb56c0a237ecfa37901995f956944@o4510527042617344.ingest.us.sentry.io/4512661133983744"
   },
   // Shared with Convex. Set it once with `npx wrangler secret put WORLD_SECRET`; deploys stop without it.
   // Local dev reads it, and any override of the vars above, from .env.local.

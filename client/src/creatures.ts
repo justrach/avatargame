@@ -61,7 +61,7 @@ const BODY: Record<number, Part[]> = {
     { g: cyl(1.7, 1.4, 1, 9), c: 0x7a2348, p: [0, 2.6, 1.55], r: [Math.PI / 2, 0, 0] },
     ...Array.from({ length: 11 }, (_, i) => {
       const a = (i / 11) * Math.PI * 2;
-      return { g: cone(0.26, 0.9, 4), c: BONE, p: [Math.sin(a) * 1.45, 2.6 + Math.cos(a) * 1.45, 2.2], r: [Math.PI / 2 - Math.cos(a) * 0.9, 0, Math.sin(a) * 0.9] } as Part;
+      return { g: cone(0.26, 0.9, 4), c: BONE, m: 'bone', p: [Math.sin(a) * 1.45, 2.6 + Math.cos(a) * 1.45, 2.2], r: [Math.PI / 2 - Math.cos(a) * 0.9, 0, Math.sin(a) * 0.9] } as Part;
     }),
     ...spikes(9, 1.8, 5.1, 1.9, 0.6),
     ...[-1, 1].flatMap((s) => [
@@ -86,9 +86,9 @@ const BODY: Record<number, Part[]> = {
     { g: dode(0.8), c: INK, m: 'hide', p: [0, 0.95, -0.15], s: [0.95, 0.85, 1.45], j: 0.16 },
     { g: dode(0.5), c: INK2, m: 'hide', p: [0, 1.3, -0.8], s: [1.15, 1, 1], j: 0.1 },
     { g: box(0.95, 0.5, 0.75), c: INK2, m: 'hide', p: [0, 0.85, 0.98], r: [0.25, 0, 0], j: 0.08 },
-    { g: cone(0.24, 1.6, 5), c: GLASS, p: [0, 1.02, 1.85], r: [Math.PI / 2 - 0.25, 0, 0] },
-    { g: cone(0.13, 0.62, 4), c: GLASS, p: [-0.44, 1.22, 1.12], r: [Math.PI / 2 - 0.7, 0, 0.5] },
-    { g: cone(0.13, 0.62, 4), c: GLASS, p: [0.44, 1.22, 1.12], r: [Math.PI / 2 - 0.7, 0, -0.5] },
+    { g: cone(0.24, 1.6, 5), c: GLASS, m: 'crystal', p: [0, 1.02, 1.85], r: [Math.PI / 2 - 0.25, 0, 0] },
+    { g: cone(0.13, 0.62, 4), c: GLASS, m: 'crystal', p: [-0.44, 1.22, 1.12], r: [Math.PI / 2 - 0.7, 0, 0.5] },
+    { g: cone(0.13, 0.62, 4), c: GLASS, m: 'crystal', p: [0.44, 1.22, 1.12], r: [Math.PI / 2 - 0.7, 0, -0.5] },
     ...legs(0.5, 0.55, -0.75, 0.16, 0.6),
   ],
   // A flat lid ringed with spines. Buried, the spines are all you see.
@@ -111,11 +111,11 @@ const BODY: Record<number, Part[]> = {
   [RIMEBACK]: [
     { g: ico(0.95, 1), c: INK, m: 'hide', p: [0, 0.55, -0.1], s: [1.05, 0.62, 1.2], j: 0.14 },
     { g: dode(0.38), c: INK2, m: 'hide', p: [0, 0.5, 1], j: 0.08 },
-    { g: cone(0.22, 1.25, 5), c: RIME, p: [0, 1.45, -0.2], r: [-0.15, 0, 0] },
-    { g: cone(0.17, 0.95, 5), c: RIME, p: [-0.42, 1.2, -0.05], r: [-0.1, 0, 0.4] },
-    { g: cone(0.17, 0.95, 5), c: RIME, p: [0.42, 1.2, -0.05], r: [-0.1, 0, -0.4] },
-    { g: cone(0.15, 0.8, 5), c: RIME, p: [-0.22, 1.1, -0.65], r: [-0.55, 0, 0.2] },
-    { g: cone(0.15, 0.8, 5), c: RIME, p: [0.22, 1.1, -0.65], r: [-0.55, 0, -0.2] },
+    { g: cone(0.22, 1.25, 5), c: RIME, m: 'frost', p: [0, 1.45, -0.2], r: [-0.15, 0, 0] },
+    { g: cone(0.17, 0.95, 5), c: RIME, m: 'frost', p: [-0.42, 1.2, -0.05], r: [-0.1, 0, 0.4] },
+    { g: cone(0.17, 0.95, 5), c: RIME, m: 'frost', p: [0.42, 1.2, -0.05], r: [-0.1, 0, -0.4] },
+    { g: cone(0.15, 0.8, 5), c: RIME, m: 'frost', p: [-0.22, 1.1, -0.65], r: [-0.55, 0, 0.2] },
+    { g: cone(0.15, 0.8, 5), c: RIME, m: 'frost', p: [0.22, 1.1, -0.65], r: [-0.55, 0, -0.2] },
     ...legs(0.6, 0.5, -0.6, 0.14, 0.4),
   ],
   // Tall, robed, and wearing an empty lantern cage for a head. The lights inside are not its own.
@@ -123,10 +123,10 @@ const BODY: Record<number, Part[]> = {
     { g: cyl(0.35, 1.15, 2.6, 8), c: INK, m: 'hide', p: [0, 1.3, 0], j: 0.18 },
     { g: dode(0.62), c: INK2, m: 'hide', p: [0, 2.7, 0.1], s: [1.5, 0.7, 1], j: 0.12 },
     ...spikes(7, 0.6, 2.95, 0.7, 0.9),
-    { g: cyl(0.5, 0.42, 0.1, 6), c: BONE, p: [0, 3.1, 0.25] },
-    { g: cyl(0.3, 0.5, 0.12, 6), c: BONE, p: [0, 3.95, 0.25] },
-    ...ring(6, 0.44, 3.52, (_a, x, z) => ({ g: cyl(0.03, 0.03, 0.8, 4), c: BONE, p: [x, 3.52, z + 0.25] })),
-    { g: cone(0.2, 0.5, 5), c: BONE, p: [0, 4.25, 0.25] },
+    { g: cyl(0.5, 0.42, 0.1, 6), c: BONE, m: 'bone', p: [0, 3.1, 0.25] },
+    { g: cyl(0.3, 0.5, 0.12, 6), c: BONE, m: 'bone', p: [0, 3.95, 0.25] },
+    ...ring(6, 0.44, 3.52, (_a, x, z) => ({ g: cyl(0.03, 0.03, 0.8, 4), c: BONE, m: 'bone', p: [x, 3.52, z + 0.25] })),
+    { g: cone(0.2, 0.5, 5), c: BONE, m: 'bone', p: [0, 4.25, 0.25] },
   ],
   [DUMMY]: [
     { g: cyl(0.07, 0.09, 1.9, 5), c: 0x6b4a36, p: [0, 0.95, 0], m: 'planks' },
@@ -155,8 +155,8 @@ const EYES: Record<number, [number, number, number, number][]> = {
 };
 const bodyGeo = new Map<number, THREE.BufferGeometry>();
 const eyeGeo = ico(1, 1);
-const armGeo = build([{ g: cyl(0.28, 0.42, 1.7, 5), c: INK2, m: 'hide', p: [0, -0.8, 0], j: 0.08 }, { g: dode(0.55), c: INK, p: [0, -1.75, 0], j: 0.12 }], 4);
-const clawGeo = build([{ g: cyl(0.12, 0.16, 1.9, 5), c: INK2, m: 'hide', p: [0, -0.9, 0], j: 0.06 }, { g: cone(0.2, 0.65, 4), c: BONE, p: [0, -2.1, 0], r: [Math.PI, 0, 0] }], 5);
+const armGeo = build([{ g: cyl(0.28, 0.42, 1.7, 5), c: INK2, m: 'hide', p: [0, -0.8, 0], j: 0.08 }, { g: dode(0.55), c: INK, m: 'hide', p: [0, -1.75, 0], j: 0.12 }], 4);
+const clawGeo = build([{ g: cyl(0.12, 0.16, 1.9, 5), c: INK2, m: 'hide', p: [0, -0.9, 0], j: 0.06 }, { g: cone(0.2, 0.65, 4), c: BONE, m: 'bone', p: [0, -2.1, 0], r: [Math.PI, 0, 0] }], 5);
 // A flat triangle of wing, hinged at its root and reaching out along +x.
 const wingGeo = build([
   { g: cone(0.5, 1.35, 3), c: DUSK, p: [0.72, 0.22, 0], r: [0, 0, -Math.PI / 2 + 0.3], s: [1, 1, 0.1] },

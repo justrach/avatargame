@@ -202,8 +202,10 @@ everything it made.
 | Setting | Where | Secret |
 | --- | --- | --- |
 | `VITE_SERVER_URL`, `VITE_CONVEX_URL`, `VITE_CONVEX_SITE_URL` | Vercel, and `.env.local` | No |
+| `VITE_SENTRY_DSN` | Vercel, and `.env.local` (optional) | No |
 | `ALLOWED_ORIGINS`, `CONVEX_SITE_URL` | `wrangler.jsonc` | No |
 | `WORLD_SECRET` | Cloudflare (`wrangler secret put`), Convex, and `.env.local` | Yes |
+| `SENTRY_DSN` | `wrangler.jsonc` (`vars`), and `.env.local` (optional) | No |
 | `BETTER_AUTH_SECRET`, `GOOGLE_CLIENT_SECRET` | Convex | Yes |
 | `GOOGLE_CLIENT_ID`, `SITE_URL`, `TRUSTED_ORIGINS` | Convex | No |
 | `CONVEX_DEPLOY_KEY` | `.env.local` only | Yes |

@@ -1,3 +1,4 @@
+import * as Sentry from '@sentry/cloudflare';
 import { DurableObject } from 'cloudflare:workers';
 import { BEATS } from '../shared/kindling.ts';
 import { realmSeed, WorldGen } from '../shared/world.ts';
@@ -7,11 +8,30 @@ import { Sim, type Session } from './sim.ts';
 import type { GuildRec, PlayerRec, Store } from './store.ts';
 
 interface Env extends CloudEnv {
-  REALM: DurableObjectNamespace<Realm>;
-  KINDLING: DurableObjectNamespace<KindlingRoom>;
+  REALM: DurableObjectNamespace<RealmBase>;
+  KINDLING: DurableObjectNamespace<KindlingRoomBase>;
   /** Comma-separated site origins allowed to connect. Empty allows any. */
   ALLOWED_ORIGINS?: string;
+  /** Optional Sentry DSN. Leave unset to disable error reporting. */
+  SENTRY_DSN?: string;
+  /** Optional Sentry environment override. Defaults to production when ALLOWED_ORIGINS is set. */
+  SENTRY_ENVIRONMENT?: string;
+  /** Optional explicit release name for Sentry source maps; falls back to CF_VERSION_METADATA.id. */
+  SENTRY_RELEASE?: string;
+  CF_VERSION_METADATA?: WorkerVersionMetadata;
 }
+
+const sentryOptions = (env: Env): Sentry.CloudflareOptions => {
+  const environment = env.SENTRY_ENVIRONMENT?.trim() || (env.ALLOWED_ORIGINS?.trim() ? 'production' : 'development');
+  return {
+    dsn: env.SENTRY_DSN?.trim() || undefined,
+    enabled: Boolean(env.SENTRY_DSN?.trim()),
+    environment,
+    release: env.SENTRY_RELEASE?.trim() || env.CF_VERSION_METADATA?.id,
+    tracesSampleRate: environment === 'development' ? 1.0 : 0.1,
+    rpcTracePropagationBindings: [],
+  };
+};
 
 const TICK_MS = 1000 / 30;
 const SAVE_EVERY = 30;
@@ -88,7 +108,7 @@ class SqlStore implements Store {
 }
 
 /** One Durable Object per realm: a single live world everyone in it shares. */
-export class Realm extends DurableObject<Env> {
+class RealmBase extends DurableObject<Env> {
   private sim: Sim | null = null;
   private store: SqlStore;
   private cloud: Cloud;
@@ -96,6 +116,7 @@ export class Realm extends DurableObject<Env> {
   private last = 0;
   private due = 0;
   private saveIn = SAVE_EVERY;
+  private lastErrAt = 0;
   private sessions = new Map<Session, { heard: number; close(): void }>();
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -133,7 +154,12 @@ export class Realm extends DurableObject<Env> {
       if (allowance < 0) return server.close(1008, 'too many messages');
       if (typeof e.data !== 'string') return sim.binary(s, new Uint8Array(e.data));
       // A hello carrying a ticket is a signed-in player; everything else is the simulation's to read.
-      if (!this.cloud.hello(sim, s, e.data, realm)) void sim.message(s, e.data).catch((err) => console.error('message failed', err));
+      if (!this.cloud.hello(sim, s, e.data, realm))
+        void sim.message(s, e.data).catch((err) => {
+          console.error('message failed', err);
+          Sentry.logger.error('realm message failed', { area: 'realm-message', realm });
+          Sentry.captureException(err, { tags: { area: 'realm-message', realm } });
+        });
     });
     const gone = () => {
       if (!this.sessions.delete(s)) return;
@@ -190,17 +216,23 @@ export class Realm extends DurableObject<Env> {
       }
     } catch (err) {
       console.error('tick failed', err);
+      if (now - this.lastErrAt > 10_000) {
+        this.lastErrAt = now;
+        Sentry.logger.error('realm tick failed', { area: 'realm-tick' });
+        Sentry.captureException(err, { tags: { area: 'realm-tick' } });
+      }
     }
   }
 }
 
 /** One Durable Object per map room: rounds of the Kindling, one after another, while anyone is there. Nothing is kept. */
-export class KindlingRoom extends DurableObject<Env> {
+class KindlingRoomBase extends DurableObject<Env> {
   private room: Kindling | null = null;
   private links = new Map<Guest, { heard: number; close(): void }>();
   private timer: ReturnType<typeof setTimeout> | null = null;
   private due = 0;
   private empty = 0;
+  private lastErrAt = 0;
 
   async fetch(req: Request): Promise<Response> {
     const url = new URL(req.url);
@@ -223,6 +255,8 @@ export class KindlingRoom extends DurableObject<Env> {
         room.message(g, e.data);
       } catch (err) {
         console.error('map message failed', err);
+        Sentry.logger.error('kindling message failed', { area: 'kindling-message' });
+        Sentry.captureException(err, { tags: { area: 'kindling-message' } });
       }
     });
     const gone = () => {
@@ -262,14 +296,22 @@ export class KindlingRoom extends DurableObject<Env> {
       this.room!.step();
     } catch (err) {
       console.error('map step failed', err);
+      if (now - this.lastErrAt > 10_000) {
+        this.lastErrAt = now;
+        Sentry.logger.error('kindling step failed', { area: 'kindling-step' });
+        Sentry.captureException(err, { tags: { area: 'kindling-step' } });
+      }
     }
     for (const link of this.links.values()) if (now - link.heard > SILENT_MS) link.close();
   }
 }
 
+export const Realm = Sentry.instrumentDurableObjectWithSentry(sentryOptions, RealmBase);
+export const KindlingRoom = Sentry.instrumentDurableObjectWithSentry(sentryOptions, KindlingRoomBase);
+
 const cors = { 'Access-Control-Allow-Origin': '*' };
 
-export default {
+export default Sentry.withSentry(sentryOptions, {
   async fetch(req, env) {
     const url = new URL(req.url);
     const map = url.pathname.startsWith('/kindling');
@@ -289,4 +331,4 @@ export default {
     if (allowed.length && !allowed.includes(req.headers.get('Origin') ?? '')) return new Response('Origin not allowed', { status: 403 });
     return stub.fetch(new Request(url.toString(), req));
   },
-} satisfies ExportedHandler<Env>;
+} satisfies ExportedHandler<Env>);

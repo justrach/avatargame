@@ -83,7 +83,11 @@ body.kd canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: 
 #kd .sheet ol li.you { background: var(--lamp); font-weight: 700; }
 #kd .sheet ol i { font: 400 17px/1.3 var(--display); text-align: right; }
 #kd .sheet ol em { font-style: normal; font-variant-numeric: tabular-nums; }
+#kd .sheet .end-card { display: block; width: 100%; height: auto; margin: 0 0 12px; border: 2px solid #17122826; border-radius: 4px; position: static; }
+#kd .sheet .over-acts { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-top: 13px; }
+#kd .sheet .over-acts .next { margin: 0; }
 #kd .sheet .next { margin: 13px 0 0; font: 400 20px/1 var(--display); }
+#kd .over .sheet { pointer-events: auto; }
 #kd .help ul { margin: 10px 0 14px; padding: 0; list-style: none; display: grid; gap: 8px; }
 #kd .help b { font: 400 18px/1.2 var(--display); }
 

@@ -115,7 +115,7 @@ export class Wick {
   private aimYaw: number | null = null;
 
   constructor(look: Look) {
-    this.glass = new THREE.MeshStandardMaterial({ color: 0xfff2d8, emissive: 0xffffff, emissiveIntensity: 1.3, flatShading: true, roughness: 0.6 });
+    this.glass = surfaced(new THREE.MeshStandardMaterial({ color: 0xfff2d8, emissive: 0xffffff, emissiveIntensity: 1.3, flatShading: true, roughness: 0.6 }), LAYER.paper);
     this.root.add(this.body);
     const cloak = new THREE.Mesh(cloakGeo, this.cloakMat);
     this.body.add(cloak, this.head);
