@@ -1,3 +1,4 @@
+import type { FactionEventKind } from '../shared/account.ts';
 import { newBody, stepBody, STEP, type Body, type Cmd, type Mods, type Wall } from '../shared/physics.ts';
 import {
   BRACE_SPEED, CAST_DODGE, CAST_ULT, CHANNEL_SPEED, dmgMulAt, FOCUS_REGEN, GALE, MAX_FOCUS, MAX_LEVEL, maxHpAt, MOVES, SLOT_LEVELS, slotOf, TIDE, xpToNext,
@@ -7,7 +8,7 @@ import {
   HATS, MAX_PLAYERS, NAME_RE, PROTOCOL, unpackCmd, VIEW_RADIUS,
   type Ev, type Look, type MeState, type RosterEntry, type ServerMsg,
 } from '../shared/protocol.ts';
-import { HEARTH_Y, inHearth, WorldGen } from '../shared/world.ts';
+import { HEARTH_R, HEARTH_Y, inHearth, WorldGen } from '../shared/world.ts';
 import { steer, type Tether, type Trap } from './arts.ts';
 import { castMove, dodge, overglow, tickCombat, tickStatus, type Shot, type Zone } from './combat.ts';
 import { Gloam, type Mob } from './gloam.ts';
@@ -84,6 +85,12 @@ export interface Player extends Unit {
   recallAt: number;
   recallX: number;
   recallZ: number;
+  recallHome: boolean;
+  combatUntil: number;
+  combatSent: number;
+  combatWarnAt: number;
+  inSafe: boolean;
+  ip: string;
   streak: number;
   duel: Duel | null;
   invites: Set<string>;
@@ -97,6 +104,7 @@ export interface Session {
   player: Player | null;
   joining: boolean;
   gone: boolean;
+  ip: string;
 }
 
 const IDLE: Pick<Cmd, 'mx' | 'mz' | 'btn'> = { mx: 0, mz: 0, btn: 0 };
@@ -131,6 +139,8 @@ export class Sim {
   gloam: Gloam;
   social: Social;
   net: Netcode;
+  /** Optional hook wired by the Worker to mirror Factions events to Convex. */
+  onFactionEvent?: (kind: FactionEventKind, summary: string, guildTag?: string, amount?: number) => void;
   private nextId = 1;
   /** Where people were when their connection dropped, by player id, so coming straight back carries on. */
   private parked = new Map<string, { p: Player; at: number }>();
@@ -150,8 +160,8 @@ export class Sim {
 
   // ---------------------------------------------------------------- sessions
 
-  connect(conn: Conn): Session {
-    return { conn, player: null, joining: false, gone: false };
+  connect(conn: Conn, ip = ''): Session {
+    return { conn, player: null, joining: false, gone: false, ip: ip.trim().toLowerCase() };
   }
 
   disconnect(s: Session) {
@@ -163,11 +173,13 @@ export class Sim {
 
   private remove(p: Player) {
     if (!this.players.has(p.id)) return;
+    const combatLogged = p.combatUntil > this.now && !p.dead && !p.duel;
     this.social.left(p);
+    if (combatLogged) this.social.combatLog(p);
     this.store.save(p.rec);
     this.players.delete(p.id);
     this.net.forget(p.id);
-    if (!p.dead && !p.duel) this.parked.set(p.rec.pid, { p, at: this.now });
+    if (!p.dead && !p.duel && !combatLogged) this.parked.set(p.rec.pid, { p, at: this.now });
     this.broadcast({ t: 'roster', del: [p.id] });
     this.social.pushGuild(p.rec.gid);
   }
@@ -239,6 +251,14 @@ export class Sim {
       if (typeof m.token === 'string' && m.token.length === 48) rec = this.store.byToken(await hashToken(m.token));
       const returning = rec ? [...this.players.values()].find((q) => q.rec.pid === rec!.pid) : undefined;
       if (!returning && this.players.size >= MAX_PLAYERS) return fail('This realm is full. Try another realm name.');
+      if (s.ip) {
+        const dup = [...this.players.values()].find((q) => q.ip === s.ip && (!returning || q.rec.pid !== returning.rec.pid));
+        if (dup) {
+          fail('Only one player per IP address can play at a time.', true);
+          s.conn.close(4002, 'ip-in-use');
+          return;
+        }
+      }
       if (rec) {
         // Same save opened twice: the newest tab wins.
         if (returning) {
@@ -256,9 +276,11 @@ export class Sim {
         // Checked after the last await so two joins cannot both claim a name.
         if (this.store.nameTaken(name)) return fail(`Someone here is already called ${name}.`);
         const el = Math.min(4, Math.max(0, m.el | 0));
-        rec = { pid: randomId(8), name, look, el, att: 1 << el, lvl: 1, xp: 0, kills: 0, deaths: 0, wins: 0, gid: '' };
+        rec = { pid: randomId(8), name, look, el, att: 1 << el, lvl: 1, xp: 0, kills: 0, deaths: 0, wins: 0, gid: '', spoils: 0, power: 10 };
         this.store.create(rec, hash);
       }
+      rec.spoils ??= 0;
+      rec.power ??= 10;
       if (s.gone) return;
       const a = Math.random() * Math.PI * 2;
       const x = Math.sin(a) * 9;
@@ -268,21 +290,22 @@ export class Sim {
         b: newBody(x, this.gen.groundAt(x, z), z), yaw: a, hp: maxHpAt(rec.lvl), maxHp: maxHpAt(rec.lvl), dead: false,
         st: newStatus(), radius: 0.55, height: 1.9, hurtBy: new Map(),
         queue: [], budget: 6, ack: 0, lastCmd: this.now, focus: MAX_FOCUS, glow: 0, cds: new Map(), lastHurt: -99,
-        respawnAt: 0, recallAt: 0, recallX: 0, recallZ: 0, streak: 0, duel: null, invites: new Set(), challenge: null, chatBudget: 5, ev: [],
+        respawnAt: 0, recallAt: 0, recallX: 0, recallZ: 0, recallHome: false, combatUntil: -99, combatSent: 0, combatWarnAt: -99, inSafe: inHearth(x, z), ip: s.ip,
+        streak: 0, duel: null, invites: new Set(), challenge: null, chatBudget: 5, ev: [],
       };
       // Back within a short while of dropping out: same place, same health, same cooldowns.
       const was = this.parked.get(rec.pid);
       this.parked.delete(rec.pid);
       if (was && this.now - was.at < RESUME_SECS) {
         const o = was.p;
-        Object.assign(p, { b: o.b, yaw: o.yaw, hp: Math.min(p.maxHp, o.hp), st: o.st, focus: o.focus, glow: o.glow, cds: o.cds, lastHurt: o.lastHurt, hurtBy: o.hurtBy, streak: o.streak });
+        Object.assign(p, { b: o.b, yaw: o.yaw, hp: Math.min(p.maxHp, o.hp), st: o.st, focus: o.focus, glow: o.glow, cds: o.cds, lastHurt: o.lastHurt, hurtBy: o.hurtBy, streak: o.streak, inSafe: inHearth(o.b.x, o.b.z) });
       }
       this.social.adopt(p);
       this.players.set(p.id, p);
       s.player = p;
       this.send(p, {
         t: 'welcome', id: p.id, pid: rec.pid, token, realm: this.realm, seed: this.gen.seed, epoch: this.epoch,
-        roster: [...this.players.values()].map((q) => this.rosterEntry(q)), beacons: this.social.beaconViews(),
+        roster: [...this.players.values()].map((q) => this.rosterEntry(q)), beacons: this.social.beaconViews(), drops: this.social.dropViews(),
       });
       this.pushProgress(p);
       this.broadcast({ t: 'roster', add: [this.rosterEntry(p)] });
@@ -327,7 +350,13 @@ export class Sim {
   pushProgress(p: Player) {
     const r = p.rec;
     p.dirty = true;
-    this.send(p, { t: 'prog', p: { lvl: r.lvl, xp: r.xp, need: xpToNext(r.lvl), el: r.el, att: r.att, kills: r.kills, deaths: r.deaths, wins: r.wins, gid: r.gid } });
+    this.send(p, {
+      t: 'prog',
+      p: {
+        lvl: r.lvl, xp: r.xp, need: xpToNext(r.lvl), el: r.el, att: r.att, kills: r.kills, deaths: r.deaths, wins: r.wins, gid: r.gid,
+        spoils: Math.max(0, Math.floor(r.spoils ?? 0)), power: Math.round(r.power ?? 10), maxPower: 10,
+      },
+    });
   }
 
   // ---------------------------------------------------------------- gameplay
@@ -396,6 +425,8 @@ export class Sim {
     p.b = newBody(x, this.gen.groundAt(x, z), z);
     p.queue.length = 0;
     p.recallAt = 0;
+    p.recallHome = false;
+    p.inSafe = inHearth(x, z);
     this.net.jumped(p);
   }
 
@@ -431,6 +462,24 @@ export class Sim {
     steer(p, c);
     p.yaw = c.yaw;
     stepBody(p.b, c, m, this.gen, this.walls, STEP);
+    if (p.combatUntil > this.now && !p.inSafe && inHearth(p.b.x, p.b.z)) {
+      const r = Math.hypot(p.b.x, p.b.z) || 1;
+      const nx = p.b.x / r;
+      const nz = p.b.z / r;
+      const edge = HEARTH_R + 0.4;
+      p.b.x = nx * edge;
+      p.b.z = nz * edge;
+      const inward = p.b.vx * nx + p.b.vz * nz;
+      if (inward < 0) {
+        p.b.vx -= inward * nx;
+        p.b.vz -= inward * nz;
+      }
+      this.net.jumped(p);
+      if (this.now - p.combatWarnAt > 2) {
+        p.combatWarnAt = this.now;
+        this.toast(p, 'You cannot enter the Hearth while in combat!', 'bad');
+      }
+    } else p.inSafe = inHearth(p.b.x, p.b.z);
     this.net.stepped(p, c);
   }
 
@@ -481,6 +530,21 @@ export class Sim {
     if (p.hp < p.maxHp) {
       if (safe) p.hp = Math.min(p.maxHp, p.hp + 24 * dt);
       else if (n - p.lastHurt > 6 && !p.duel) p.hp = Math.min(p.maxHp, p.hp + 7 * dt);
+    }
+    if (p.combatUntil > -99 && p.combatUntil <= n) {
+      p.combatUntil = -99;
+      p.combatSent = 0;
+      this.send(p, { t: 'combat', secs: 0 });
+    }
+    const curPow = p.rec.power ?? 10;
+    if (curPow < 10) {
+      const before = Math.round(curPow);
+      const next = Math.min(10, curPow + dt / 120);
+      p.rec.power = next;
+      if (Math.round(next) !== before) {
+        this.pushProgress(p);
+        this.social.pushGuild(p.rec.gid);
+      }
     }
     if (p.st.overglow <= n && !(p.rec.att & (1 << p.rec.el))) {
       p.rec.el = 31 - Math.clz32(p.rec.att);

@@ -32,6 +32,23 @@ export interface CloudGuild {
   score: number;
   /** pid of the character who leads it */
   leader: string;
+  vault?: number;
+  power?: number;
+  beacons?: number;
+  raidable?: boolean;
+  home?: string;
+  allies?: string[];
+  enemies?: string[];
+}
+
+export type FactionEventKind = 'raid' | 'combat_log' | 'ally' | 'enemy' | 'deposit';
+
+export interface FactionEventRequest {
+  realm: string;
+  kind: FactionEventKind;
+  summary: string;
+  guildTag?: string;
+  amount?: number;
 }
 
 export interface JoinReply {

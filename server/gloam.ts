@@ -84,6 +84,8 @@ export function killMob(sim: Sim, m: Mob) {
       killer = id;
     }
     sim.giveXp(p, m.def.xp * (1 + m.rank * 0.25));
+    const spoils = m.mob === NIGHTMAW ? 80 : Math.max(4, Math.round(m.def.xp / 3));
+    sim.social.addSpoils(p, spoils);
     p.glow = Math.min(100, p.glow + (m.mob === HULK ? 14 : m.mob === WICKEATER ? 20 : 4));
   }
   sim.emit(m.b.x, m.b.z, ['k', m.id, killer]);

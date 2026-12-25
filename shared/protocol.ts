@@ -96,6 +96,9 @@ export interface Progress {
   deaths: number;
   wins: number;
   gid: string;
+  spoils: number;
+  power: number;
+  maxPower: number;
 }
 
 export interface GuildMember {
@@ -104,6 +107,7 @@ export interface GuildMember {
   lvl: number;
   online: boolean;
   leader: boolean;
+  power: number;
 }
 export interface GuildView {
   id: string;
@@ -113,6 +117,15 @@ export interface GuildView {
   open: boolean;
   score: number;
   beacons: number;
+  power: number;
+  maxPower: number;
+  maxBeacons: number;
+  raidable: boolean;
+  vault: number;
+  home: string;
+  allies: string[];
+  enemies: string[];
+  allyAsks: string[];
   members: GuildMember[];
 }
 export interface GuildSummary {
@@ -124,11 +137,25 @@ export interface GuildSummary {
   score: number;
   beacons: number;
   size: number;
+  power: number;
+  maxBeacons: number;
+  raidable: boolean;
+  vault: number;
 }
 export interface BeaconView {
   key: string;
   gid: string;
   tag: string;
+  col: number;
+}
+export interface DropView {
+  id: number;
+  x: number;
+  y: number;
+  z: number;
+  spoils: number;
+  xp: number;
+  from: string;
   col: number;
 }
 
@@ -157,7 +184,7 @@ export type Ev = [string, ...number[]];
 // the end of this file.
 export type ServerMsg =
   | { t: 'e'; e: Ev[] }
-  | { t: 'welcome'; id: number; pid: string; token?: string; realm: string; seed: number; epoch: number; roster: RosterEntry[]; beacons: BeaconView[] }
+  | { t: 'welcome'; id: number; pid: string; token?: string; realm: string; seed: number; epoch: number; roster: RosterEntry[]; beacons: BeaconView[]; drops?: DropView[] }
   | { t: 'err'; m: string; fatal?: boolean }
   | { t: 'roster'; add?: RosterEntry[]; del?: number[] }
   | { t: 'prog'; p: Progress }
@@ -169,7 +196,9 @@ export type ServerMsg =
   | { t: 'chat'; ch: 'all' | 'guild' | 'sys'; from?: string; id?: number; tag?: string; col?: number; m: string }
   | { t: 'toast'; m: string; k?: 'good' | 'bad' | 'big' }
   | { t: 'kill'; a: string; b: string; id: number; vid: number; streak: number }
-  | { t: 'died'; by: string; wait: number }
+  | { t: 'died'; by: string; wait: number; dropped?: number }
+  | { t: 'combat'; secs: number }
+  | { t: 'drops'; add?: DropView[]; del?: number[] }
   | { t: 'duelask'; id: number; name: string }
   | { t: 'duel'; phase: 'count' | 'fight' | 'end'; vs: string; secs?: number; won?: boolean }
   | { t: 'boss'; x: number; z: number; hp: number; name: string; place: string }

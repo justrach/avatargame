@@ -55,4 +55,25 @@ http.route({
   }),
 });
 
+http.route({
+  path: '/world/event',
+  method: 'POST',
+  handler: httpAction(async (ctx, req) => {
+    const secret = await fromWorldServer(req);
+    if (typeof secret !== 'string') return secret;
+    const body = await req.json().catch(() => null);
+    try {
+      return json(await ctx.runMutation(internal.world.recordEvent, {
+        realm: body?.realm,
+        kind: body?.kind,
+        summary: body?.summary,
+        guildTag: body?.guildTag,
+        amount: body?.amount,
+      }));
+    } catch {
+      return json({ error: 'bad request' }, 400);
+    }
+  }),
+});
+
 export default http;

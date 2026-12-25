@@ -79,6 +79,9 @@ export class Ui {
   private lvl = h('div', { class: 'lvl' });
   private nm = h('b');
   private xp = h('i');
+  private statsEl = h('div', { class: 'spoils' });
+  private combatEl = h('div', { class: 'combat-tag', hidden: true });
+  private combatUntil = 0;
   private hp = h('i');
   private hpLag = h('i', { class: 'lag' });
   private sh = h('i', { class: 'sh' });
@@ -274,7 +277,8 @@ export class Ui {
     $('hud').append(
       this.hurtEl,
       this.cross,
-      h('div', { class: 'who' }, this.lvl, h('div', {}, this.nm, h('div', { class: 'bar' }, this.xp))),
+      h('div', { class: 'who' }, this.lvl, h('div', {}, this.nm, h('div', { class: 'bar' }, this.xp), this.statsEl)),
+      this.combatEl,
       h('div', { class: 'tmenu' },
         ...(['map', 'guild', 'people', 'help'] as const).map((p) => h('button', { class: 'btn small', onclick: () => this.open(p) }, { map: 'Map', guild: 'Guild', people: 'Players', help: 'Help' }[p])),
         h('button', { class: 'btn small', onclick: () => this.openChat() }, 'Chat')),
@@ -300,7 +304,17 @@ export class Ui {
     this.lvl.textContent = String(p.lvl);
     this.xp.style.transform = `scaleX(${p.xp / p.need})`;
     this.nm.textContent = this.roster.get(this.myId)?.name ?? '';
+    this.statsEl.textContent = `Spoils ${p.spoils} · Power ${p.power}/${p.maxPower}`;
     document.documentElement.style.setProperty('--el', css(ELEMENTS[p.el].color));
+  }
+
+  setCombat(secs: number) {
+    this.combatUntil = secs > 0 ? performance.now() + secs * 1000 : 0;
+    if (secs <= 0) this.combatEl.hidden = true;
+  }
+
+  inCombat() {
+    return this.combatUntil > performance.now();
   }
 
   /** cds: remaining and total seconds for each move slot, then the dodge. */
@@ -391,9 +405,14 @@ export class Ui {
     this.capBar.style.transform = `scaleX(${pct})`;
   }
 
-  down(by: string | null, secs = 0) {
+  down(by: string | null, secs = 0, dropped = 0) {
     this.downEl.hidden = by === null;
-    if (by !== null) this.downEl.replaceChildren(h('h2', {}, 'Snuffed out'), h('p', {}, `By ${by}. Relighting in ${Math.max(1, Math.ceil(secs))}.`));
+    if (by !== null)
+      this.downEl.replaceChildren(
+        h('h2', {}, 'Snuffed out'),
+        h('p', {}, `By ${by}. Relighting in ${Math.max(1, Math.ceil(secs))}.`),
+        dropped > 0 ? h('p', {}, `Dropped ${dropped} spoils where you fell.`) : '',
+      );
   }
   banner(m: string | null) {
     this.netEl.hidden = m === null;
@@ -428,6 +447,12 @@ export class Ui {
     const now = performance.now();
     if (this.ask && now > this.ask.until) this.ask = null;
     if (!this.cap.hidden && now - this.capAt > 700) this.cap.hidden = true;
+    const combatLeft = this.combatUntil - now;
+    if (combatLeft > 0) {
+      this.combatEl.hidden = false;
+      const t = `IN COMBAT · ${Math.ceil(combatLeft / 1000)}s — quitting drops all spoils`;
+      if (this.combatEl.textContent !== t) this.combatEl.textContent = t;
+    } else if (!this.combatEl.hidden) this.combatEl.hidden = true;
     const key = this.ask ? 'ask' + this.ask.text : (prompt ?? '');
     if (key === this.promptKey) return;
     this.promptKey = key;
@@ -528,23 +553,51 @@ export class Ui {
   private guildPanel(): Child[] {
     const g = this.guild;
     const send = this.hooks.send;
+    const carried = this.prog?.spoils ?? 0;
     if (g) {
       const mine = g.members.find((m) => m.leader)?.name === this.roster.get(this.myId)?.name;
+      const others = this.guilds.filter((o) => o.id !== g.id);
       return [
-        h('h2', {}, g.name),
-        h('p', {}, this.tag(g.tag, g.col), `${g.score} renown, ${g.beacons} ${g.beacons === 1 ? 'beacon' : 'beacons'} held, ${g.open ? 'anyone can join' : 'invite only'}`),
+        h('h2', {}, g.name, g.raidable ? h('span', { class: 'badge raid' }, 'RAIDABLE') : null),
+        h('p', {},
+          this.tag(g.tag, g.col),
+          `${g.score} renown · Vault ${g.vault} spoils · Power ${g.power}/${g.maxPower} · Beacons ${g.beacons}/${g.maxBeacons} · ${g.open ? 'open' : 'invite only'}`),
         h('table', {}, h('tbody', {}, ...g.members.map((m) => h('tr', { class: m.online ? '' : 'off' },
           h('td', {}, m.name + (m.leader ? ' (leader)' : '')),
-          h('td', {}, `Level ${m.lvl}`),
+          h('td', {}, `Lv ${m.lvl}`),
+          h('td', {}, `Pwr ${m.power}/10`),
           h('td', {}, m.online ? 'Online' : 'Away'),
           h('td', { class: 'act' }, mine && !m.leader && h('span', {},
-            h('button', { class: 'btn small', onclick: () => send({ t: 'guild', op: 'lead', id: m.pid }) }, 'Make leader'), ' ',
-            h('button', { class: 'btn small', onclick: () => send({ t: 'guild', op: 'kick', id: m.pid }) }, 'Remove'))))))),
-        h('p', {}, 'Stand in a beacon’s circle to claim it. Held beacons earn renown every minute, pay everyone online, and light you back up nearby when you fall.'),
+            h('button', { class: 'btn small', onclick: () => send({ t: 'guild', op: 'lead', id: m.pid }) }, 'Lead'), ' ',
+            h('button', { class: 'btn small', onclick: () => send({ t: 'guild', op: 'kick', id: m.pid }) }, 'Kick'))))))),
+        h('p', {}, 'Bank spoils at the Hearth or a friendly beacon. If guild power drops below 5 per beacon, rivals can raid beacons 2× faster and plunder 15% of your vault.'),
         h('div', { class: 'foot2' },
-          mine && h('button', { class: 'btn small', onclick: () => send({ t: 'guild', op: 'open' }) }, g.open ? 'Make invite only' : 'Let anyone join'),
+          h('button', { class: 'btn small hot', disabled: carried <= 0, onclick: () => send({ t: 'guild', op: 'deposit' }) }, `Deposit spoils (${carried})`),
+          h('button', { class: 'btn small', disabled: g.beacons <= 0, onclick: () => { send({ t: 'guild', op: 'home' }); this.close(); } }, 'Guild home'),
+          mine && h('button', { class: 'btn small', onclick: () => send({ t: 'guild', op: 'sethome' }) }, 'Set home here'),
+          mine && h('button', { class: 'btn small', onclick: () => send({ t: 'guild', op: 'open' }) }, g.open ? 'Make invite only' : 'Open guild'),
           h('button', { class: 'btn small', onclick: () => this.open('people') }, 'Invite players'),
-          h('button', { class: 'btn small hot', onclick: () => send({ t: 'guild', op: 'leave' }) }, 'Leave guild')),
+          h('button', { class: 'btn small', onclick: () => send({ t: 'guild', op: 'leave' }) }, 'Leave guild')),
+        others.length > 0 && h('h3', {}, 'Diplomacy & other guilds'),
+        others.length > 0 && h('table', {}, h('tbody', {}, ...others.map((o) => {
+          const isAlly = g.allies.includes(o.id);
+          const isEnemy = g.enemies.includes(o.id);
+          const asked = g.allyAsks.includes(o.id);
+          return h('tr', {},
+            h('td', {},
+              this.tag(o.tag, o.col),
+              o.name,
+              isAlly ? h('span', { class: 'badge ally' }, 'ALLY') : null,
+              isEnemy ? h('span', { class: 'badge enemy' }, 'ENEMY') : null,
+              o.raidable ? h('span', { class: 'badge raid' }, 'RAIDABLE') : null),
+            h('td', { class: 'n' }, `Pwr ${o.power}`),
+            h('td', { class: 'n' }, `${o.beacons}/${o.maxBeacons} lit`),
+            h('td', { class: 'n' }, `Vault ${o.vault}`),
+            h('td', { class: 'act' }, mine && h('span', {},
+              !isAlly && h('button', { class: 'btn small', onclick: () => send({ t: 'guild', op: 'ally', id: o.id }) }, asked ? 'Accept ally' : 'Ally'), ' ',
+              !isEnemy && h('button', { class: 'btn small', onclick: () => send({ t: 'guild', op: 'enemy', id: o.id }) }, 'Enemy'), ' ',
+              (isAlly || isEnemy) && h('button', { class: 'btn small', onclick: () => send({ t: 'guild', op: 'neutral', id: o.id }) }, 'Neutral'))));
+        }))),
       ];
     }
     const name = h('input', { class: 'field', maxlength: 22, placeholder: 'Guild name', 'aria-label': 'Guild name' });

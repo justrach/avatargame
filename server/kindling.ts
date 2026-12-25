@@ -21,6 +21,7 @@ export interface Guest {
   name: string;
   el: number;
   key: string;
+  ip: string;
 }
 
 /** Light on its way from one owner's border into another's ground. */
@@ -128,8 +129,8 @@ export class Kindling {
     }
   }
 
-  connect(conn: Conn): Guest {
-    const g: Guest = { conn, seat: null, in: false, name: '', el: 0, key: '' };
+  connect(conn: Conn, ip = ''): Guest {
+    const g: Guest = { conn, seat: null, in: false, name: '', el: 0, key: '', ip: ip.trim().toLowerCase() };
     this.guests.add(g);
     return g;
   }
@@ -192,9 +193,15 @@ export class Kindling {
     let seat = key ? this.seats.find((s) => s && s.key === key && (s.guest || this.beat < s.keyUntil)) : undefined;
     if (seat?.guest) {
       const old = seat.guest;
+      seat.guest = null;
       old.seat = null;
       this.guests.delete(old);
       old.conn.close(4001, 'replaced');
+    }
+    if (g.ip && this.seats.some((s) => s?.guest && s.guest !== g && s.guest.ip === g.ip)) {
+      this.tell(g, { t: 'no', m: 'Only one player per IP address can play at a time.' });
+      g.conn.close(4002, 'ip-in-use');
+      return;
     }
     seat ??= this.vacancy();
     if (!seat) return this.tell(g, { t: 'full' });

@@ -12,6 +12,8 @@ export interface PlayerRec {
   deaths: number;
   wins: number;
   gid: string;
+  spoils?: number;
+  power?: number;
 }
 
 export interface GuildRec {
@@ -22,6 +24,11 @@ export interface GuildRec {
   open: boolean;
   leader: string;
   score: number;
+  vault?: number;
+  home?: string;
+  allies?: string[];
+  enemies?: string[];
+  allyAsks?: string[];
 }
 
 /** Everything that outlives a server restart. */

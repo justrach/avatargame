@@ -3,6 +3,7 @@ import { SWEEP_ARC } from '../../shared/mobs.ts';
 import {
   EMBER, GALE, MOB_CHARGE, MOB_DRAIN, MOB_ERUPT, MOB_LOB, MOB_MEND, MOB_NOVA, MOB_SLAM, MOB_SPIT, MOB_SWEEP, moveAt, SLOTS, STONE, TIDE, VOLT, ELEMENTS,
 } from '../../shared/moves.ts';
+import type { DropView } from '../../shared/protocol.ts';
 import type { WorldGen } from '../../shared/world.ts';
 import { surfaced } from './detail.ts';
 import { box, build, cone, cyl, dode, ico } from './geo.ts';
@@ -222,6 +223,12 @@ const jarGeo = build([
 ], 12);
 const jarGlassGeo = cyl(0.3, 0.36, 0.96, 6);
 const jarGlassMat = surfaced(new THREE.MeshLambertMaterial({ color: 0x8a66ff, emissive: 0x3b2080, emissiveIntensity: 0.8, transparent: true, opacity: 0.55, depthWrite: false, flatShading: true }), LAYER.frost);
+const dropPackGeo = build([
+  { g: dode(0.46), c: 0xd9a13b, m: 'cloth', p: [0, 0.48, 0], j: 0.05 },
+  { g: box(0.76, 0.14, 0.76), c: 0x2a2233, m: 'iron', p: [0, 0.48, 0] },
+  { g: ico(0.18, 0), c: 0xfff0b0, m: 'paper', p: [0, 0.96, 0] },
+], 23);
+const dropBeamGeo = cyl(0.14, 0.28, 7.5, 6);
 const GLOAM = 0xff5fa2;
 const warn = (opacity: number, color = GLOAM) => new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -4 });
 
@@ -243,6 +250,7 @@ export class Fx {
   private beams = new Map<number, BeamFx>();
   private tethers: TetherFx[] = [];
   private marks = new Map<number, { o: THREE.Mesh; seen: number }>();
+  private drops = new Map<number, { o: THREE.Group; base: number }>();
   private lights: { l: THREE.PointLight; t: number; life: number; k: number }[] = [];
   private bolts: THREE.InstancedMesh;
   private boltLife = new Float32Array(400);
@@ -540,6 +548,39 @@ export class Fx {
         (edge.material as THREE.MeshBasicMaterial).opacity = 0.95 * out;
       }
     });
+  }
+
+  addDrops(list: DropView[]) {
+    for (const d of list) {
+      if (this.drops.has(d.id)) continue;
+      const o = new THREE.Group();
+      o.position.set(d.x, d.y, d.z);
+      const pack = new THREE.Mesh(dropPackGeo, solid);
+      pack.castShadow = true;
+      const beam = new THREE.Mesh(dropBeamGeo, new THREE.MeshBasicMaterial({ color: d.col, transparent: true, opacity: 0.28, depthWrite: false, blending: THREE.AdditiveBlending }));
+      beam.position.y = 3.8;
+      const ring = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color: d.col, transparent: true, opacity: 0.72, depthWrite: false }));
+      ring.scale.setScalar(1.3);
+      ring.position.y = 0.14;
+      o.add(pack, beam, ring);
+      this.scene.add(o);
+      this.drops.set(d.id, { o, base: d.y });
+    }
+  }
+
+  delDrops(ids: number[]) {
+    for (const id of ids) {
+      const d = this.drops.get(id);
+      if (d) {
+        d.o.removeFromParent();
+        this.drops.delete(id);
+      }
+    }
+  }
+
+  clearDrops() {
+    for (const d of this.drops.values()) d.o.removeFromParent();
+    this.drops.clear();
   }
 
   /** The server cut something short: a trap sprung, a line snapped, a jar replaced. */
@@ -1050,6 +1091,13 @@ export class Fx {
         m.o.removeFromParent();
         this.marks.delete(id);
       }
+
+    for (const d of this.drops.values()) {
+      d.o.children[0].rotation.y = now * 1.4;
+      d.o.children[0].position.y = Math.sin(now * 3.1 + d.base) * 0.16;
+      const pulse = 1 + Math.sin(now * 4.2 + d.base) * 0.12;
+      d.o.children[2].scale.setScalar(1.3 * pulse);
+    }
 
     for (const [id, p] of this.props) {
       p.t += dt;

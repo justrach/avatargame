@@ -1,4 +1,4 @@
-import { MIN_SECRET, SAVE_BATCH, type CloudCharacter, type CloudGuild, type JoinReply, type SaveItem, type SaveRequest } from '../shared/account.ts';
+import { MIN_SECRET, SAVE_BATCH, type CloudCharacter, type CloudGuild, type FactionEventRequest, type JoinReply, type SaveItem, type SaveRequest } from '../shared/account.ts';
 import { MAX_LEVEL } from '../shared/moves.ts';
 import { CLOAKS, HATS, PROTOCOL } from '../shared/protocol.ts';
 import type { Session, Sim } from './sim.ts';
@@ -100,9 +100,15 @@ export function fromCloud(c: CloudCharacter): PlayerRec {
   }
   const el = int(c.el, 0, 4);
   const max = Number.MAX_SAFE_INTEGER;
+  const extraOut: Record<string, unknown> = { ...extra };
+  if ('spoils' in extra) extraOut.spoils = int(extra.spoils, 0, max);
+  if ('power' in extra) {
+    const rawPower = typeof extra.power === 'number' && Number.isFinite(extra.power) ? extra.power : 10;
+    extraOut.power = Math.min(10, Math.max(-10, rawPower));
+  }
   // A row saved before the game gained a field loads without it, exactly as an old guest row does.
   return {
-    ...extra,
+    ...extraOut,
     pid: String(c.pid), name: String(c.name),
     look: { c: int(c.look?.c, 0, CLOAKS.length - 1), h: int(c.look?.h, 0, HATS - 1) },
     el, att: int(c.att, 0, 31) | (1 << el),
@@ -124,6 +130,8 @@ const joined = (s: Session) => s.player;
 export class Cloud {
   /** The store the simulation uses: the real one, with accounts handled where they differ. */
   readonly store: Store;
+  /** Optional live Factions stats lookup supplied by the world server. */
+  guildStats?: (gid: string) => { power: number; beacons: number; raidable: boolean } | null;
   private url: string;
   private secret: string;
   private inner: Store;
@@ -326,7 +334,17 @@ export class Cloud {
           continue;
         }
         const g = guilds.get(rec.gid);
-        const guild: CloudGuild | null = g ? { gid: g.id, name: g.name, tag: g.tag, col: g.col, score: g.score, leader: g.leader } : null;
+        const liveStats = g ? this.guildStats?.(g.id) : null;
+        const guild: CloudGuild | null = g
+          ? {
+              gid: g.id, name: g.name, tag: g.tag, col: g.col, score: g.score, leader: g.leader,
+              vault: Math.floor(g.vault ?? 0),
+              home: g.home ?? '',
+              allies: g.allies ?? [],
+              enemies: g.enemies ?? [],
+              ...(liveStats ? { power: liveStats.power, beacons: liveStats.beacons, raidable: liveStats.raidable } : {}),
+            }
+          : null;
         const list = byRealm.get(row.realm) ?? [];
         list.push({ pid: row.pid, item: { userId: row.uid, rev: row.rev, character: toCloud(rec), guild } });
         byRealm.set(row.realm, list);
@@ -352,5 +370,15 @@ export class Cloud {
     }
     // More to send (another batch, or something changed meanwhile), or a retry: 4 s, 8 s, ... up to 5 minutes.
     if (this.ledger.dirty(1).length) this.wake(this.tries ? Math.min(300_000, 2000 * 2 ** this.tries) : 0);
+  }
+
+  /** Send a notable Factions event to Convex without ever blocking or breaking gameplay. */
+  async recordEvent(req: FactionEventRequest): Promise<void> {
+    if (!this.ready) return;
+    try {
+      await this.post('/world/event', req);
+    } catch (err) {
+      console.error('faction event failed', err);
+    }
   }
 }

@@ -31,6 +31,13 @@ export const guildFields = {
   score: v.number(),
   /** pid of the character who leads it */
   leader: v.string(),
+  vault: v.optional(v.number()),
+  power: v.optional(v.number()),
+  beacons: v.optional(v.number()),
+  raidable: v.optional(v.boolean()),
+  home: v.optional(v.string()),
+  allies: v.optional(v.array(v.string())),
+  enemies: v.optional(v.array(v.string())),
 };
 
 export default defineSchema({
@@ -62,7 +69,19 @@ export default defineSchema({
     realm: v.string(),
     ...guildFields,
     savedAt: v.number(),
-  }).index('by_realm_gid', ['realm', 'gid']),
+  })
+    .index('by_realm_gid', ['realm', 'gid'])
+    .index('by_realm_score', ['realm', 'score']),
+
+  // Chronicle of notable Factions events (raids, combat-logs, alliances, declarations, deposits).
+  factionEvents: defineTable({
+    realm: v.string(),
+    kind: v.string(),
+    summary: v.string(),
+    guildTag: v.optional(v.string()),
+    amount: v.optional(v.number()),
+    at: v.number(),
+  }).index('by_realm_at', ['realm', 'at']),
 
   // A row per unspent join ticket. Using a ticket deletes its row, so each works once.
   tickets: defineTable({

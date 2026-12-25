@@ -47,6 +47,13 @@ const MAP_LINGER_MS = 40000;
 /** A socket that has said nothing for this long is gone, even if nobody told us. Clients ping every second. */
 const SILENT_MS = 20000;
 
+function clientIp(req: Request): string {
+  const cf = req.headers.get('cf-connecting-ip')?.trim();
+  if (cf) return cf.toLowerCase();
+  const fwd = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim();
+  return fwd ? fwd.toLowerCase() : '';
+}
+
 class SqlStore implements Store {
   private sql: SqlStorage;
   constructor(sql: SqlStorage) {
@@ -136,13 +143,24 @@ class RealmBase extends DurableObject<Env> {
     const realm = url.searchParams.get('realm')!;
     if (url.pathname === '/status') return Response.json({ realm, online: this.sim?.players.size ?? 0 });
 
-    this.sim ??= new Sim(new WorldGen(realmSeed(realm), 900), this.cloud.store, realm);
+    if (!this.sim) {
+      const sim = new Sim(new WorldGen(realmSeed(realm), 900), this.cloud.store, realm);
+      this.cloud.guildStats = (gid) => ({
+        power: sim.social.guildPower(gid),
+        beacons: sim.social.view(gid)?.beacons ?? 0,
+        raidable: sim.social.isRaidable(gid),
+      });
+      sim.onFactionEvent = (kind, summary, guildTag, amount) => {
+        void this.cloud.recordEvent({ realm, kind, summary, guildTag, amount });
+      };
+      this.sim = sim;
+    }
     const sim = this.sim;
     const { 0: client, 1: server } = new WebSocketPair();
     // The runtime's default is Blob, which can only be read later. Commands are wanted now, in order.
     server.binaryType = 'arraybuffer';
     server.accept();
-    const s = sim.connect({ send: (d) => server.send(d), close: (c, r) => server.close(c, r) });
+    const s = sim.connect({ send: (d) => server.send(d), close: (c, r) => server.close(c, r) }, clientIp(req));
     const link = { heard: Date.now(), close: () => server.close(1001, 'silent') };
     this.sessions.set(s, link);
 
@@ -241,7 +259,7 @@ class KindlingRoomBase extends DurableObject<Env> {
     const room = (this.room ??= new Kindling(url.searchParams.get('realm')!, Math.floor(Date.now() / 1000)));
     const { 0: client, 1: server } = new WebSocketPair();
     server.accept();
-    const g = room.connect({ send: (d) => server.send(d), close: (c, r) => server.close(c, r) });
+    const g = room.connect({ send: (d) => server.send(d), close: (c, r) => server.close(c, r) }, clientIp(req));
     const link = { heard: Date.now(), close: () => server.close(1001, 'silent') };
     this.links.set(g, link);
     let allowance = MAP_BURST;

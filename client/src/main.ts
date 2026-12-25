@@ -155,6 +155,7 @@ let leash: { id: number; from: number; r: number; until: number } | null = null;
 let epochOff = 0;
 let deadUntil = 0;
 let deadBy: string | null = null;
+let deadDropped = 0;
 let hurtK = 0;
 let hitStop = 0;
 let boss: { x: number; z: number; hp: number; name: string; place: string } | null = null;
@@ -364,6 +365,12 @@ const input: Input = new Input(canvas, {
 });
 addEventListener('pointerdown', unlock);
 addEventListener('resize', resize);
+addEventListener('beforeunload', (e) => {
+  if (playing && !solo && ui.inCombat()) {
+    e.preventDefault();
+    e.returnValue = '';
+  }
+});
 
 function pickElement(el: number) {
   if (el === myEl || !playing) return;
@@ -466,7 +473,10 @@ function reset() {
   drag = { until: 0, seq: 0, by: 1 };
   leash = null;
   deadBy = null;
+  deadDropped = 0;
+  ui.setCombat(0);
   ui.down(null);
+  fx.clearDrops();
 }
 
 function onMessage(m: ServerMsg) {
@@ -488,6 +498,7 @@ function onMessage(m: ServerMsg) {
       epochOff = m.epoch - Date.now();
       ui.roster = new Map(m.roster.map((r) => [r.id, r]));
       setBeacons(m.beacons);
+      if (m.drops?.length) fx.addDrops(m.drops);
       if (!solo && !account.joined({ name: ui.roster.get(m.id)!.name, el: hello!.el, look: hello!.look }, saveKey)) {
         const old = loadSave();
         const mine = ui.roster.get(m.id)!;
@@ -560,8 +571,16 @@ function onMessage(m: ServerMsg) {
       return;
     case 'died':
       deadBy = m.by;
+      deadDropped = m.dropped ?? 0;
       deadUntil = nowS() + m.wait;
+      ui.setCombat(0);
       sfx('die');
+      return;
+    case 'combat':
+      return ui.setCombat(m.secs);
+    case 'drops':
+      if (m.add?.length) fx.addDrops(m.add);
+      if (m.del?.length) fx.delDrops(m.del);
       return;
     case 'duelask':
       return ui.askDuel(m.id, m.name);
@@ -1295,7 +1314,7 @@ function hud(dt: number) {
   cdPairs[SLOTS][0] = Math.max(0, (cds.get('dodge')?.end ?? 0) - t);
   cdPairs[SLOTS][1] = DODGE.cd;
   ui.vitals(me, focus, myEl, cdPairs, t < sparkUntil ? MOVES[myEl].findIndex((m) => m.kind === 'recall') : -1);
-  if (deadBy !== null) ui.down(deadBy, deadUntil - t);
+  if (deadBy !== null) ui.down(deadBy, deadUntil - t, deadDropped);
   if (boss) {
     const d = distTo(boss.x, boss.z);
     ui.setBoss(boss.name, boss.hp, d > 60 ? `${Math.round(d)} m away at ${boss.place}` : '');

@@ -64,7 +64,7 @@ export function canHurt(sim: Sim, src: Fighter, tgt: Fighter): boolean {
   if (!isPlayer(src)) return !tgt.duel && !inHearth(tgt.b.x, tgt.b.z);
   if (src.duel || tgt.duel) return src.duel === tgt.duel && src.duel!.phase === 'fight';
   if (inHearth(src.b.x, src.b.z) || inHearth(tgt.b.x, tgt.b.z)) return false;
-  return !src.rec.gid || src.rec.gid !== tgt.rec.gid;
+  return !src.rec.gid || (src.rec.gid !== tgt.rec.gid && !sim.social.allied(src.rec.gid, tgt.rec.gid));
 }
 
 export const isAlly = (a: Fighter, b: Fighter) =>
@@ -83,6 +83,10 @@ export function hurt(sim: Sim, src: Fighter, tgt: Fighter, amount: number, el: n
   tgt.hurtBy.set(src.id, now);
   sim.emit(tgt.b.x, tgt.b.z, ['d', tgt.id, Math.max(1, Math.round(amount)), src.id, el]);
   if (isPlayer(src) && (isPlayer(tgt) || tgt.maxHp > 0)) src.glow = Math.min(100, src.glow + amount * (isPlayer(tgt) ? 0.3 : 0.16));
+  if (isPlayer(src) && isPlayer(tgt) && !src.duel && !tgt.duel) {
+    sim.social.tagCombat(src);
+    sim.social.tagCombat(tgt);
+  }
   if (isPlayer(tgt)) {
     tgt.lastHurt = now;
     tgt.recallAt = 0;

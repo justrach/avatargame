@@ -100,3 +100,30 @@ export const purge = internalMutation({
     return { removed };
   },
 });
+
+/** Record a notable Factions event from the world server and prune old entries beyond 200 per realm. */
+export const recordEvent = internalMutation({
+  args: {
+    realm: v.string(),
+    kind: v.string(),
+    summary: v.string(),
+    guildTag: v.optional(v.string()),
+    amount: v.optional(v.number()),
+  },
+  handler: async (ctx, { realm, kind, summary, guildTag, amount }) => {
+    if (!REALM_RE.test(realm)) throw new Error('Bad realm.');
+    const safeSummary = summary.trim().slice(0, 200);
+    if (!safeSummary) return { ok: false };
+    await ctx.db.insert('factionEvents', {
+      realm,
+      kind: kind.slice(0, 24),
+      summary: safeSummary,
+      guildTag: guildTag?.slice(0, 4),
+      amount,
+      at: Date.now(),
+    });
+    const rows = await ctx.db.query('factionEvents').withIndex('by_realm_at', (q) => q.eq('realm', realm)).order('desc').collect();
+    for (const old of rows.slice(200)) await ctx.db.delete(old._id);
+    return { ok: true };
+  },
+});
