@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Wickwild &amp; The Kindling · Two-minute field guide</title>
+  <meta name="theme-color" content="#110f1f">
+  <meta name="description" content="Meet your lantern-headed Wick, mix magic and win the map in The Kindling. Watch a narrated two-minute demo or jump into either browser game.">
+  <meta property="og:title" content="Wickwild &amp; The Kindling · Watch the demo">
+  <meta property="og:description" content="Two games, one little light. From your first element to a 55% victory in two minutes.">
+  <meta property="og:image" content="https://hackathons.rachit.ai/poster.jpg">
+  <meta property="og:url" content="https://hackathons.rachit.ai/">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="/icon.svg">
+  <link rel="preload" as="font" type="font/woff2" crossorigin href="/title.woff2">
+  <link rel="stylesheet" href="/guide.css">
+  <script src="/player.js" defer></script>
+</head>
+<body>
+  <svg width="0" height="0" aria-hidden="true" style="position:absolute">
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M5 19 19 5M5 5h14v14"/></symbol>
+    <symbol id="down" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><path d="M6 4v16l14-8z" fill="currentColor"/></symbol>
+  </svg>
+  <header>
+    <a class="brand" href="/"><img src="/icon.svg" width="48" height="48" alt="">Wickwild</a>
+    <nav aria-label="Play the games">
+      <a href="https://wickwild-play.rachpradhan.workers.dev/kindling/">The Kindling <svg aria-hidden="true"><use href="#arrow"/></svg></a>
+      <a class="primary" href="https://wickwild-play.rachpradhan.workers.dev/">Play Wickwild <svg aria-hidden="true"><use href="#arrow"/></svg></a>
+    </nav>
+  </header>
+  <main>
+    <div class="screening">
+      <section aria-label="Video player">
+        <div class="stage">
+          <video id="film" controls playsinline preload="none" width="1920" height="1080"
+            poster="/poster.jpg" src="/wickwild.mp4" aria-label="Wickwild and The Kindling walkthrough">
+            <track kind="captions" src="/guide.vtt" srclang="en" label="English">
+          </video>
+          <button id="cover" hidden>
+            <span class="eyebrow">✦ &nbsp; FIELD GUIDE</span>
+            <span class="display">Two games.<br>One little light.</span>
+            <span class="watch"><svg aria-hidden="true"><use href="#play"/></svg> <span id="watch-label">Watch demo</span><span id="runtime">2:00</span></span>
+          </button>
+        </div>
+        <div class="tools">
+          <span class="current" id="now">Full walkthrough</span>
+          <label>Quality
+            <select id="quality" aria-label="Video quality">
+              <option value="1080">1080p</option>
+              <option value="720">720p</option>
+            </select>
+          </label>
+          <a id="download" href="/wickwild.mp4?download" download><svg aria-hidden="true"><use href="#down"/></svg> MP4</a>
+        </div>
+        <p hidden id="failure" role="alert">Playback stopped. Try a different quality or download the MP4.</p>
+      </section>
+      <aside aria-labelledby="chapters">
+        <h2 id="chapters">Chapters <span>02:00</span></h2>
+        <ol>
+          <li><a href="/?t=0" aria-current="true"><img src="/wick.jpg" alt=""><span>Meet your Wick</span><time>0:00</time></a></li>
+          <li><a href="/?t=14"><img src="/gates.jpg" alt=""><span>Race &amp; glide</span><time>0:14</time></a></li>
+          <li><a href="/?t=34"><img src="/beacon.jpg" alt=""><span>Shrines &amp; factions</span><time>0:34</time></a></li>
+          <li><a href="/?t=52"><img src="/arc.jpg" alt=""><span>Combos &amp; Spark Rush</span><time>0:52</time></a></li>
+          <li><a href="/?t=68"><img src="/heart.jpg" alt=""><span>The Kindling</span><time>1:08</time></a></li>
+          <li><a href="/?t=89"><img src="/win.jpg" alt=""><span>Win the map</span><time>1:29</time></a></li>
+        </ol>
+        <a class="trailer" href="/?film=first-light"><img src="/short.jpg" alt=""><span>First Light <small>Trailer</small></span><time>0:04</time></a>
+      </aside>
+    </div>
+    <section class="about">
+      <h1>Wickwild <span>&amp;</span> The Kindling</h1>
+      <p>Pick your Wick’s first element, race through the Hearth and turn water into a lightning combo.
+        Then take the same world from above. Can you cut off a rival’s land before they reach your Heart?</p>
+      <p class="note">Filmed in the game with scripted scenes, a time-lapsed bot match and a narrated guide.</p>
+    </section>
+    <noscript><p>Direct videos <a href="/wickwild.mp4">Walkthrough</a> · <a href="/first-light.mp4">First Light</a></p></noscript>
+  </main>
+  <footer>
+    <a href="https://github.com/justrach/avatargame">Source on GitHub <svg aria-hidden="true"><use href="#arrow"/></svg></a>
+    <a href="/first-light-4k.mp4?download" download>First Light in 4K <svg aria-hidden="true"><use href="#down"/></svg></a>
+  </footer>
+</body>
+</html>

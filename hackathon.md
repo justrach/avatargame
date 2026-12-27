@@ -13,7 +13,7 @@
 - **Auth:** Better Auth
 - **AI models:** gemini-3.8-flash (faction writing), veo-3 (optional Hedra build step, estimate verified), assemblyai-stt-3-7-realtime-agent (optional local setup, mocked tests)
 - **Started:** 2026-12-24T03:45:39Z
-- **Last updated:** 2026-12-27T05:11:00Z
+- **Last updated:** 2026-12-27T05:26:04Z
 
 ## Partner evidence
 
@@ -76,5 +76,8 @@ Added screen-space ray-traced contact shadows alongside water reflections. Auto 
 
 Tuned Mac Safari for Retina displays. Auto starts at Medium or Low and can earn High. The renderer batches texture uploads and reuses nearby terrain. Trackpad zoom now follows scroll distance, and drag aiming works when the pointer cannot be captured. Added [Lite mode](https://wickwild-play.rachpradhan.workers.dev/?lite=1) for a fresh run with smaller textures and no rays. Verified solo play in Mac Safari on the public Worker. The in-game counter reached 60 fps in the Hearth on Auto with rays and in Lite. Help tracked the change to High. All 327 tests, type checks and both builds passed. All 34 public assets matched the local build.
 
-### 2026-12-27 - working tree
+### 2026-12-27 - 37de27b
 The Factions panel now checks which features the connected world supports. Existing servers keep their guild and deposit controls. Practice and updated servers offer faction enrollment, the Lantern Drive and perfect dodge rewards. Included the game posters in the Vercel build. A clean install passed all 329 tests, type checks and both builds (`shared/protocol.ts`, `server/sim.ts`, `client/src/ui.ts`, `tests/touch-hud.test.ts`, `.vercelignore`).
+
+### 2026-12-27 - Video guide
+Published [a narrated two-minute walkthrough](https://hackathons.rachit.ai/) with English captions. Scripted scenes show all five elements, the Lantern Run, shrines, factions and combos. [The Kindling starts at 1:08](https://hackathons.rachit.ai/?t=68) with a time-lapsed bot match that ends at 55%. The guide uses synthesized narration, an original score and game sound effects. The dedicated Cloudflare Worker also plays First Light. Verified playback in Chrome, byte-range seeking across parts and all four public MP4 files against the local exports (`broadcast/public/`, `broadcast/worker.js`, `broadcast/pack.mjs`, `broadcast/test-stream.mjs`).

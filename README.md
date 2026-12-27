@@ -4,6 +4,8 @@ You have a lantern for a head, a very good hat and one element to your name.
 Beyond the Hearth, the hills keep rolling as far as you can walk. The things
 that live in them would quite like to put your light out.
 
+**[Watch the two-minute field guide](https://hackathons.rachit.ai/)** · Dress your Wick, fly a banner and zap a very patient training dummy. [Jump to The Kindling at 1:08](https://hackathons.rachit.ai/?t=68) to see how a single Heart takes 55% of the map.
+
 | Pick a game | What you're in for |
 | --- | --- |
 | **[Play today’s Spark Rush](https://wickwild-play.rachpradhan.workers.dev/?rush=today)** | Light five lanterns in a row. The moon picks a combo worth double. |
@@ -14,7 +16,9 @@ that live in them would quite like to put your light out.
 
 Both run in your browser. Guests are welcome. [Run it locally](#play-it-locally) · [Read the build log](hackathon.md)
 
-[![An Ember Wick in a gold-stitched cloak at the Lantern Run gate at sunset, captured in the game](docs/first-light.jpg)](https://wickwild-first-light.rachpradhan.workers.dev/)
+[![Watch the walkthrough. An Ember Wick in a gold-stitched cloak at the Lantern Run gate at sunset.](docs/first-light.jpg)](https://hackathons.rachit.ai/)
+
+The guide uses scripted shots from the game and a time-lapsed match against bots. Take it offline with English captions in [1080p](https://hackathons.rachit.ai/wickwild.mp4?download) or [720p](https://hackathons.rachit.ai/wickwild-720.mp4?download).
 
 **[Watch First Light in HD or 4K](https://wickwild-first-light.rachpradhan.workers.dev/)** · Four seconds through Wickwild's camera at 60 fps in stereo. [Local MP4](docs/first-light.mp4) · [Hear the five elements](docs/wickwild-effects.mp3).
 
@@ -282,6 +286,34 @@ the [account setup](#accounts).
 server, account sync, monitoring, source maps and cloud voice disabled. To update
 the public preview, use `npm run deploy:preview` with Wrangler signed in.
 The separate `wickwild-play` Worker leaves the live world and trailer alone.
+
+### Publish the video guide
+
+The [video Worker](broadcast/) serves the guide and First Light on
+[hackathons.rachit.ai](https://hackathons.rachit.ai/). The player starts at
+720p on small screens and lets you switch quality mid-scene. The Worker
+stores each movie in 12 MiB parts and serves byte ranges as a single MP4.
+
+Use local video masters or download the three untracked exports from the live
+site. The HD trailer already lives in `docs/`. From the repository root, run
+
+```sh
+mkdir -p broadcast/masters
+for film in wickwild wickwild-720 first-light-4k; do
+  file="broadcast/masters/$film.mp4"
+  if [ ! -s "$file" ]; then
+    curl -fL "https://hackathons.rachit.ai/$film.mp4" -o "$file.part" && mv "$file.part" "$file"
+  fi
+done
+node --test broadcast/test-stream.mjs
+node broadcast/pack.mjs broadcast/masters/wickwild.mp4 broadcast/masters/wickwild-720.mp4 docs/first-light.mp4 broadcast/masters/first-light-4k.mp4
+npx wrangler dev --config broadcast/wrangler.jsonc
+```
+
+After checking the local player, publish with
+`npx wrangler deploy --config broadcast/wrangler.jsonc`. For a different
+cut, update the chapter links, stills and `guide.vtt` in
+`broadcast/public/` before packing.
 
 ### Make a challenge at the terminal
 

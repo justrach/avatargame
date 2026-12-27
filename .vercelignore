@@ -10,5 +10,6 @@ codedb.snapshot
 *.log
 /*.jpg
 docs/
+broadcast/
 .DS_Store
 .surf

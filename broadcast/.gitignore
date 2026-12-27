@@ -1,0 +1,5 @@
+/dist/
+/masters/
+/.wrangler/
+*.mp4
+*.wav
