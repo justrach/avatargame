@@ -13,7 +13,7 @@
 - **Auth:** Better Auth
 - **AI models:** gemini-3.8-flash (faction writing), veo-3 (optional Hedra build step, estimate verified), assemblyai-stt-3-7-realtime-agent (optional local setup, mocked tests)
 - **Started:** 2026-12-24T03:45:39Z
-- **Last updated:** 2026-12-27T05:26:04Z
+- **Last updated:** 2026-12-27T14:31:50Z
 
 ## Partner evidence
 
@@ -81,3 +81,6 @@ The Factions panel now checks which features the connected world supports. Exist
 
 ### 2026-12-27 - Video guide
 Published [a narrated two-minute walkthrough](https://hackathons.rachit.ai/) with English captions. Scripted scenes show all five elements, the Lantern Run, shrines, factions and combos. [The Kindling starts at 1:08](https://hackathons.rachit.ai/?t=68) with a time-lapsed bot match that ends at 55%. The guide uses synthesized narration, an original score and game sound effects. The dedicated Cloudflare Worker also plays First Light. Verified playback in Chrome, byte-range seeking across parts and all four public MP4 files against the local exports (`broadcast/public/`, `broadcast/worker.js`, `broadcast/pack.mjs`, `broadcast/test-stream.mjs`).
+
+### 2026-12-27 - WebGL startup
+Fixed a production startup failure reported by Sentry. Wickwild now retries with the browser’s default GPU preference before loading Three.js. Browsers without WebGL 2 can start The Kindling on a Canvas 2D map or watch the guide. Tested the fallback in Safari with WebGL unavailable in a local test build, including a bot match. All 340 tests and the type checks passed (`client/src/boot.ts`, `client/src/webgl.ts`, `client/src/kindling/board.ts`, `tests/webgl-startup.test.ts`, `tests/kindling-board.test.ts`).

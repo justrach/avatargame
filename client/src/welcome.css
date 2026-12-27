@@ -42,10 +42,13 @@
   .flags .faction-banner { font-size: 15px; }
   #title .quick .blurb { min-height: auto; }
 }
-#boot { max-width: 360px; padding: 24px; color: #fff3d9; background: #171228e8; clip-path: var(--cut); }
-#boot h1 { font: 900 64px/.92 var(--display); }
+#boot { max-width: 380px; margin: auto 0; padding: 24px; color: #fff3d9; background: #171228ed; clip-path: var(--cut); }
+#title #boot h1 { font: 900 64px/.92 var(--display); }
+#boot-status { font-size: 18px; text-wrap: pretty; }
 #boot a { color: #ffce73; font-weight: 700; }
-#title:has(#boot) { background: linear-gradient(90deg,#17122880,transparent), url('/first-light.jpg') center/cover; }
+#boot #boot-play { display: block; color: var(--night); background: var(--lamp); padding: 10px 18px; margin: 20px 0 14px; font: 400 24px/1.1 var(--display); text-decoration: none; text-align: center; clip-path: var(--cut); }
+#boot #boot-play:is(:hover,:focus-visible) { background: var(--paper); }
+#title:has(#boot) { touch-action: pan-y; background: linear-gradient(90deg,#17122880,transparent), url('/first-light.jpg') center/cover; }
 
 /* The lunar challenge doubles as a scorecard when a player comes back. */
 #title .rush-btn {

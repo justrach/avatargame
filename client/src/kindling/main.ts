@@ -794,8 +794,12 @@ function remembered() {
 
 me = remembered();
 resize();
-if (!board.ok) {
-  $('title').replaceChildren(h('div', { class: 'card' }, h('h1', {}, 'The Kindling'), h('p', { class: 'lede' }, 'This browser cannot draw the map. It needs WebGL 2, which may be switched off in its settings.'), h('a', { href: '/' }, 'Back to Wickwild')));
+if (!board.ok || !marks.ok) {
+  $('title').replaceChildren(h('div', { class: 'card' },
+    h('h1', {}, 'The Kindling'),
+    h('p', { class: 'lede' }, 'This browser couldn’t draw the map. Try opening this page in your main browser with canvas enabled.'),
+    h('a', { class: 'btn hot', href: 'https://hackathons.rachit.ai/?t=68' }, 'Watch The Kindling'),
+  ));
 } else {
   title();
   requestAnimationFrame(frame);

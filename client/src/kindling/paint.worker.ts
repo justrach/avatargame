@@ -1,22 +1,11 @@
 import { buildField, METRES, N, rim } from '../../../shared/kindling.ts';
 import { clamp, noise2, smoothstep } from '../../../shared/noise.ts';
 import { realmSeed, WorldGen } from '../../../shared/world.ts';
+import { PX, type PaintJob } from './paint.ts';
 
 // Paints the ground of one round as a picture, looking straight down, by daylight. The
 // board shader decides which parts of it are lit. Several of these work on bands of the
 // same picture at once.
-
-export const PX = 4; // pixels to a cell
-
-export interface PaintJob {
-  realm: string;
-  round: number;
-  /** rows of the picture to paint, from and up to */
-  from: number;
-  to: number;
-  /** also send the field itself: what is where, and the landmarks */
-  field: boolean;
-}
 
 //            Lowmeadow       Copperwood     Glass Dunes      Pale Reach       Mirefen
 const TONE = [[134, 172, 78], [186, 128, 62], [232, 200, 140], [214, 226, 240], [92, 134, 108]];
@@ -25,6 +14,7 @@ self.onmessage = (e: MessageEvent<PaintJob>) => {
   const { realm, round, from, to, field: wanted } = e.data;
   const f = buildField(realm, round);
   if (wanted) postMessage({ round, field: { ...f } });
+  if (from === to) return;
   const gen = new WorldGen(realmSeed(realm), 4);
   const W = N * PX;
   const step = METRES / PX;

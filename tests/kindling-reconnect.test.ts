@@ -8,7 +8,7 @@ vi.mock('../client/src/net.ts', () => ({ SERVER: 'ws://localhost', realmName: ()
 vi.mock('../client/src/sentry.ts', () => ({ initSentry() {} }));
 vi.mock('../client/src/audio.ts', () => ({ getVolume: () => 1, setNight() {}, unlock() {} }));
 vi.mock('../client/src/kindling/board.ts', () => ({ Board: class { ok = true; palette() {} paint() {} } }));
-vi.mock('../client/src/kindling/marks.ts', () => ({ Marks: class {} }));
+vi.mock('../client/src/kindling/marks.ts', () => ({ Marks: class { ok = true; } }));
 vi.mock('../client/src/kindling/hud.ts', () => ({
   Hud: class {
     show() {} soundIs() {} auto() {} spend() {} element() {} toast() {}

@@ -40,14 +40,17 @@ const PAPER = '#f7edd4';
 const FLAMES = EL_ICON.map((d) => new Path2D(d));
 
 export class Marks {
-  private g: CanvasRenderingContext2D;
+  private g: CanvasRenderingContext2D | null;
+
+  get ok() { return this.g !== null; }
   private depth = new Uint8Array(CELLS);
   /** where each owner's name sits, easing towards where it should, and how much room there is */
   private spots: ({ x: number; y: number; r: number; tx: number; ty: number; tr: number; c: number } | null)[] = new Array(SEATS + 1).fill(null);
   private ripples: Ripple[] = [];
 
   constructor(cv: HTMLCanvasElement) {
-    this.g = cv.getContext('2d')!;
+    try { this.g = cv.getContext('2d'); }
+    catch { this.g = null; }
   }
 
   ripple(x: number, y: number, color: string, big = 1) {
@@ -99,6 +102,7 @@ export class Marks {
 
   draw(v: View, s: Scene, now: number, dt: number) {
     const g = this.g;
+    if (!g) return;
     const cv = g.canvas;
     const k = cv.width / v.w;
     g.setTransform(k, 0, 0, k, 0, 0);

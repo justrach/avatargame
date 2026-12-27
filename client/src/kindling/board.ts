@@ -1,8 +1,8 @@
 import { CELLS, N, SEATS, type Field, type Standing } from '../../../shared/kindling.ts';
-import { PX, type PaintJob } from './paint.worker.ts';
+import { requestWebGL2 } from '../webgl.ts';
+import { PX, type PaintJob } from './paint.ts';
 
-// Draws the ground and everyone's light on it, on the graphics card. The page hands it who
-// owns each cell; everything about how a border looks, spreads and glows happens in the shader.
+// WebGL animates the borders and glows. Canvas 2D can display the same ownership grid.
 
 const VERT = `#version 300 es
 void main() { gl_Position = vec4(vec2((gl_VertexID << 1) & 2, gl_VertexID & 2) * 2.0 - 1.0, 0.0, 1.0); }`;
@@ -111,10 +111,51 @@ void main() {
 
 const FADE_MS = 1100;
 
+// The map card and the 2D board share a one-pixel-per-cell map. Cards have a
+// packed owner array. Live cells use the shader's four bytes, including the
+// flag for land that has lost its connection to a Heart or landmark.
+const GROUND_INK = [0x161424, 0x3b4a4c, 0x50414c, 0x584b4c, 0x50536b, 0x33424a, 0x304565, 0x49445d];
+function rasterMap(image: ImageData, field: Field | null, owners: Uint8Array, stride: 1 | 4, colors: number[], you: number) {
+  const { data } = image;
+  for (let c = 0; c < CELLS; c++) {
+    const i = c * stride;
+    const id = owners[i];
+    let color = GROUND_INK[field?.ground[c] ?? 1];
+    let k = 1;
+    if (id) {
+      color = colors[id] ?? 0xffffff;
+      const edge = (c % N > 0 && owners[i - stride] !== id) || (c % N < N - 1 && owners[i + stride] !== id)
+        || (c >= N && owners[i - N * stride] !== id) || (c < CELLS - N && owners[i + N * stride] !== id);
+      k = edge ? 1.15 : id === you ? 1 : 0.88;
+      if (stride === 4 && owners[i + 3] === 255) k *= 0.45;
+    }
+    const p = c * 4;
+    data[p] = (color >> 16) * k;
+    data[p + 1] = ((color >> 8) & 255) * k;
+    data[p + 2] = (color & 255) * k;
+    data[p + 3] = 255;
+  }
+}
+
+function flatBoard(cv: HTMLCanvasElement) {
+  try {
+    const screen = cv.getContext('2d', { alpha: false });
+    if (!screen) return null;
+    const off = document.createElement('canvas');
+    off.width = off.height = N;
+    const tile = off.getContext('2d');
+    return tile && { screen, tile, image: tile.createImageData(N, N) };
+  } catch {
+    // A browser can disallow drawing altogether.
+    return null;
+  }
+}
+
 export class Board {
   readonly ok: boolean;
   private cv: HTMLCanvasElement;
   private gl!: WebGL2RenderingContext;
+  private flat: ReturnType<typeof flatBoard>;
   private u: Record<string, WebGLUniformLocation | null> = {};
   /** what the shader reads: owner, owner before, when, going out */
   private cells = new Uint8Array(CELLS * 4);
@@ -134,8 +175,9 @@ export class Board {
 
   constructor(cv: HTMLCanvasElement) {
     this.cv = cv;
-    const gl = cv.getContext('webgl2', { antialias: false, alpha: false, powerPreference: 'high-performance' });
-    this.ok = gl !== null;
+    const gl = requestWebGL2(cv);
+    this.flat = gl ? null : flatBoard(cv);
+    this.ok = !!(gl || this.flat);
     if (!gl) return;
     this.gl = gl;
     this.build();
@@ -193,8 +235,9 @@ export class Board {
     this.field = null;
     this.bands = 0;
     this.painted = 0;
-    const W = N * PX;
-    const n = Math.min(4, Math.max(1, (navigator.hardwareConcurrency || 4) - 1));
+    // The 2D map needs the field and landmarks only, so ask one painter for zero texture rows.
+    const W = this.flat ? 0 : N * PX;
+    const n = this.flat ? 1 : Math.min(4, Math.max(1, (navigator.hardwareConcurrency || 4) - 1));
     while (this.painters.length < n) {
       const w = new Worker(new URL('./paint.worker.ts', import.meta.url), { type: 'module' });
       w.onmessage = (e) => this.arrived(e.data);
@@ -210,7 +253,7 @@ export class Board {
       this.field = d.field;
       this.close();
     }
-    if (!d.picture) return;
+    if (this.flat || !d.picture) return;
     const gl = this.gl;
     gl.activeTexture(gl.TEXTURE0);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, d.from, N * PX, d.to - d.from, gl.RGBA, gl.UNSIGNED_BYTE, d.picture);
@@ -229,7 +272,8 @@ export class Board {
   private colors: number[] | null = null;
   palette(colors: number[]) {
     this.colors = colors;
-    if (!this.ok) return;
+    this.dirty = true;
+    if (!this.ok || this.flat) return;
     const d = new Uint8Array(256 * 4);
     colors.forEach((c, i) => d.set([c >> 16, (c >> 8) & 255, c & 255, 255], i * 4));
     this.gl.activeTexture(this.gl.TEXTURE2);
@@ -249,7 +293,7 @@ export class Board {
     this.cells[o] = to;
     this.cells[o + 2] = Math.floor((now / 1000) * 40) & 255;
     this.cells[o + 3] = 0;
-    this.moving.set(c, now);
+    if (!this.flat) this.moving.set(c, now);
     this.dirty = true;
   }
 
@@ -265,8 +309,23 @@ export class Board {
   }
 
   draw(now: number, dt: number) {
-    if (!this.ok || this.gl.isContextLost()) return;
+    if (!this.ok) return;
     const { gl, u, cv } = this;
+    if (this.flat) {
+      const { screen, tile, image } = this.flat;
+      if (this.dirty) {
+        rasterMap(image, this.field, this.cells, 4, this.colors ?? [], this.you);
+        tile.putImageData(image, 0, 0);
+        this.dirty = false;
+      }
+      screen.fillStyle = '#100d1b';
+      screen.fillRect(0, 0, cv.width, cv.height);
+      screen.imageSmoothingEnabled = false;
+      screen.drawImage(tile.canvas, cv.width / 2 - this.x / this.scale, cv.height / 2 - this.y / this.scale,
+        N / this.scale, N / this.scale);
+      return;
+    }
+    if (gl.isContextLost()) return;
     // Stamps wrap every 6.4 seconds, so a finished fade is settled long before its stamp looks new again.
     for (const [c, t] of this.moving) {
       if (now - t < FADE_MS) break;
@@ -316,40 +375,7 @@ export class Board {
     off.height = N;
     const octx = off.getContext('2d')!;
     const img = octx.createImageData(N, N);
-    const data = img.data;
-    const ground = this.field?.ground;
-    for (let y = 0; y < N; y++) {
-      for (let x = 0; x < N; x++) {
-        const c = y * N + x;
-        const p = c * 4;
-        const id = owner[c];
-        if (id > 0) {
-          const col = colors[id] ?? 0xffffff;
-          const border =
-            (x > 0 && owner[c - 1] !== id) ||
-            (x + 1 < N && owner[c + 1] !== id) ||
-            (y > 0 && owner[c - N] !== id) ||
-            (y + 1 < N && owner[c + N] !== id);
-          const k = border ? 1.15 : id === you ? 1.0 : 0.88;
-          data[p] = Math.min(255, ((col >> 16) & 255) * k);
-          data[p + 1] = Math.min(255, ((col >> 8) & 255) * k);
-          data[p + 2] = Math.min(255, (col & 255) * k);
-          data[p + 3] = 255;
-        } else if (ground && !ground[c]) {
-          // Blocked water / cliff
-          data[p] = 22;
-          data[p + 1] = 20;
-          data[p + 2] = 36;
-          data[p + 3] = 255;
-        } else {
-          // Neutral parchment ground
-          data[p] = 74;
-          data[p + 1] = 66;
-          data[p + 2] = 86;
-          data[p + 3] = 255;
-        }
-      }
-    }
+    rasterMap(img, this.field, owner, 1, colors, you);
     octx.putImageData(img, 0, 0);
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(off, mx, my, mapSize, mapSize);

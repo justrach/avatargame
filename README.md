@@ -133,6 +133,11 @@ For a lighter run, [play in Lite mode](https://wickwild-play.rachpradhan.workers
 It uses 256px textures and skips shadows, bloom and rays. Choose **Exit Lite
 mode** on the title screen to return to your saved graphics settings.
 
+**No WebGL 2?** The 3D world retries with your browser’s default graphics
+settings. If it still can’t open, choose **Play The Kindling** for a 2D
+map with the same rules, or [watch the walkthrough](https://hackathons.rachit.ai/).
+Lite mode still needs WebGL 2.
+
 Open **Help** or press **H** to find **Ray tracing** on supported devices.
 **Auto** enables it on High and HD. **On** and **Off** override the preset.
 These WebGL rays use visible scene depth to add short shadows under feet,

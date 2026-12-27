@@ -11,7 +11,6 @@ import { RUSH_SECONDS, rushBest, rushCourse } from './rush.ts';
 import { readRally, rallyTime, rushDay, type Banner } from '../../shared/rally.ts';
 import { banner, crest, factionBadge, factionHeader, lanternDrive, recruitment } from './factions.ts';
 import { reviewRally } from './share.ts';
-import './welcome.css';
 import { realmName, SERVER } from './net.ts';
 
 // All DOM lives here. Anything typed by a player goes through textContent.

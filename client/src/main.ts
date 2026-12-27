@@ -1,9 +1,4 @@
 import { readLocal, writeLocal } from './storage.ts';
-import '@fontsource/londrina-solid/latin-400.css';
-import '@fontsource/londrina-solid/latin-900.css';
-import '@fontsource/alegreya-sans/latin-500.css';
-import '@fontsource/alegreya-sans/latin-700.css';
-import './style.css';
 import * as THREE from 'three';
 import { DRIVE_GOAL, FACTIONS } from '../../shared/factions.ts';
 import { ACT_CALL, ACT_DAZE, ACT_ERUPT, ACT_NOVA, ACT_RUSH, ACT_SLAM, ACT_SWEEP, DUMMY, MOBS } from '../../shared/mobs.ts';
@@ -38,7 +33,7 @@ import { Places } from './places.ts';
 import { Post } from './post.ts';
 import { Predictor, type PredCmd } from './predict.ts';
 import { filmSize } from './resolution.ts';
-import { captureError, initSentry } from './sentry.ts';
+import { captureError } from './sentry.ts';
 import { MoonGate, frameSchool } from './school-scene.ts';
 import { Sky } from './sky.ts';
 import { Skywatch } from './skywatch.ts';
@@ -49,21 +44,11 @@ import { Wick } from './wick.ts';
 
 // ------------------------------------------------------------------ renderer
 
-initSentry('wickwild', realmName());
 const canvas = document.getElementById('view') as HTMLCanvasElement;
 const lite = new URLSearchParams(location.search).get('lite') === '1';
 const macSafari = isMacSafari(navigator.userAgent, navigator.maxTouchPoints || 0);
-// The picture is smoothed and toned in post.ts, so the canvas itself needs neither.
-function createRenderer() {
-  try {
-    return new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
-  } catch (error) {
-    document.getElementById('boot-status')!.textContent =
-      'The 3D world needs WebGL 2. Try opening this link in your device’s main browser or watch the film here.';
-    throw error;
-  }
-}
-const renderer = createRenderer();
+// Reuses the context acquired by boot.ts. Smoothing happens in post.ts.
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false });
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
 const scene = new THREE.Scene();
