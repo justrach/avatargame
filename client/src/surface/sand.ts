@@ -88,7 +88,7 @@ const sand: Surface = {
   span: 3,
   depth: 0.05,
   base: 0xe2cd98,
-  accent: 0xc8c2b8,
+  accent: 0x87cdd3, // weathered blue-green glass from the spires
   blend: 'mix',
   cavity: 0.4,
   paint(f) {
@@ -152,7 +152,9 @@ const sand: Surface = {
       h[i] = 0.3 + swell[i] * 0.12 + drift[i] + 0.4 * mix(0.3, prof, strength);
       // the lee face is painted a shade darker whatever the sun does
       const face = smooth(-0.09, 0.09, lee) * (1 - sat(lee)) * 0.15;
-      tone[i] = 0.5 - strength * face - trough[i] * 0.03 + (hash(7, u * 256, v * 256) - 0.5) * 0.05 + swell[i] * 0.03;
+      // A narrow pale lip follows the top of the longer, unbroken ripples.
+      const lip = smooth(0.85, 1, prof) * smooth(0.55, 0.95, strength);
+      tone[i] = 0.5 + lip * 0.09 - strength * face - trough[i] * 0.03 + (hash(7, u * 256, v * 256) - 0.5) * 0.05 + swell[i] * 0.06;
     });
 
     for (const s of slabs) {
@@ -182,14 +184,52 @@ const sand: Surface = {
         }
         return Math.sqrt(Math.sqrt(Math.sqrt(d)));
       };
-      stamp(f, s.u, s.v, r, 0.26, 10, 0.25 + rnd() * 0.11, 0.9, (rnd() - 0.5) * 0.3, (rnd() - 0.5) * 0.3, outline, (x, y) => {
+      stamp(f, s.u, s.v, r, 0.26, 10, 0.25 + rnd() * 0.11, 0.32, (rnd() - 0.5) * 0.3, (rnd() - 0.5) * 0.3, outline, (x, y) => {
         const side = x * cx + y * cy - co;
         return (side > 0 ? step : -step) - smooth(line * 1.6, line * 0.4, Math.abs(side)) * 0.18;
       });
     }
 
+    // The sheltered tail of a stone collects broken spire glass. Long shards
+    // settle nearest the stone, small splinters fan out farther downwind.
+    for (const s of slabs) {
+      const rnd = rng(s.b * 1e6);
+      const wind = heading(s.u, s.v) * SWING + WIND;
+      const wx = Math.cos(wind);
+      const wy = Math.sin(wind);
+      const scale = 0.016 + s.b * 0.016;
+      const count = 1 + Math.floor(rnd() * 5);
+      const start = 1.75 + rnd() * 1.7;
+      for (let k = 0; k < count; k++) {
+        const along = scale * (start + k * 0.67);
+        const across = scale * (rnd() - 0.5) * (2 + k * 0.6);
+        const u = s.u + along * wx - across * wy;
+        const v = s.v + along * wy + across * wx;
+        if (f.tint[at(n, u, v)] > 0) continue;
+        const r = scale * (0.8 + rnd() * 0.37) / (1 + k * 0.45);
+        const angle = wind + (rnd() - 0.5) * 2.8;
+        const c = Math.cos(angle);
+        const sn = Math.sin(angle);
+        const width = 0.33 + 0.22 * rnd();
+        const cut = (x: number, y: number) => {
+          const a = x * c + y * sn;
+          const b = (y * c - x * sn) / width;
+          // A long point and an oblique broken end.
+          return Math.max(Math.abs(b), a + Math.abs(b) * 0.55, -a + 0.18 * b);
+        };
+        const facet = (x: number, y: number) => {
+          const a = x * c + y * sn;
+          const b = (y * c - x * sn) / width;
+          const ridge = 0.9 / (n * r * width);
+          if (a > 0.48 - Math.abs(b) * 0.25) return 0.31;
+          return (b > 0 ? 0.08 : -0.2) + 0.3 * smooth(ridge, 0, Math.abs(b));
+        };
+        stamp(f, u, v, r, 0.11 + r * 5, 1.4, 0.5, 0.7 + rnd() * 0.3, 0, 0, cut, facet);
+      }
+    }
+
     // pebbles, more of them on the bare patches, and none on top of a stone
-    for (const s of scatter(31, 14)) {
+    for (const s of scatter(31, 12)) {
       if (f.tint[at(n, s.u, s.v)] > 0 || s.a > 0.5 + bare[at(n, s.u, s.v)] * 0.4) continue;
       const rnd = rng(s.b * 1e6);
       const r = 0.005 + rnd() ** 1.5 * 0.006;
@@ -201,7 +241,7 @@ const sand: Surface = {
       const kind = rnd();
       // slate, grey, sand-brown, pale
       const shade = kind < 0.38 ? 0.16 + rnd() * 0.08 : kind < 0.64 ? 0.3 + rnd() * 0.1 : kind < 0.9 ? 0.25 + rnd() * 0.08 : 0.54 + rnd() * 0.08;
-      stamp(f, s.u, s.v, r, 0.14 + r * 20, 2.5, shade, kind >= 0.64 && kind < 0.9 ? 0.55 : 1, (rnd() - 0.5) * 0.3, (rnd() - 0.5) * 0.3, (x, y) => (Math.abs(x * c + y * sn) ** p + Math.abs((y * c - x * sn) / squash) ** p) ** (1 / p));
+      stamp(f, s.u, s.v, r, 0.14 + r * 20, 2.5, shade, kind >= 0.64 && kind < 0.9 ? 0.1 : 0.42, (rnd() - 0.5) * 0.3, (rnd() - 0.5) * 0.3, (x, y) => (Math.abs(x * c + y * sn) ** p + Math.abs((y * c - x * sn) / squash) ** p) ** (1 / p));
     }
 
     // broken shell: pale crescents and wedges
@@ -214,7 +254,7 @@ const sand: Surface = {
       const sn = Math.sin(turn);
       const bite = 0.35 + rnd() * 0.3;
       const wedge = rnd() < 0.5;
-      stamp(f, s.u, s.v, r, 0.12, 3, 0.76 + rnd() * 0.06, 1, 0, 0, (x, y) => {
+      stamp(f, s.u, s.v, r, 0.12, 3, 0.76 + rnd() * 0.06, 0.36, 0, 0, (x, y) => {
         const a = x * c + y * sn;
         const b = y * c - x * sn;
         const disc = Math.hypot(a, b);

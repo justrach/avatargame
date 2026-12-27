@@ -8,6 +8,7 @@ dist
 .claude
 codedb.snapshot
 *.log
-*.jpg
+/*.jpg
+docs/
 .DS_Store
 .surf

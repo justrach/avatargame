@@ -184,7 +184,9 @@ describe('joining with an account', () => {
 
   test('a forged, expired, reused or wrong-realm ticket gets nobody in', async () => {
     const good = await convex.ticket('u1');
-    const forged = good.slice(0, -1) + (good.endsWith('A') ? 'B' : 'A');
+    // Use a different test signer. Editing the last Base64 character can
+    // leave the decoded test fixture unchanged, depending on the timestamp.
+    const forged = await signTicket({ id: 't1', uid: 'u1', realm: 'test', exp: Date.now() + 60_000 }, SECRET + '-other');
     const cases = [forged, await convex.ticket('u1', 'test', -1), await convex.ticket('u1', 'elsewhere'), 'u1'];
     for (const ticket of cases) {
       const j = await a.join({ ticket });

@@ -56,11 +56,15 @@ let glow = 0;
 let link: MapLink | null = null;
 let mode: 'title' | 'joining' | 'online' | 'solo' = 'title';
 let me = { name: '', el: 0 };
-let key = '';
+const seatStore = `ww.kind.seat.${realmName()}`;
+const ROOMS = 9;
+let key: string | undefined;
 let room = 0;
+let fullRooms = 0;
 let retries = 0;
 let rtt = NaN;
-let netOn = localStorage.getItem('ww.net') === '1';
+let netOn = false;
+try { netOn = localStorage.getItem('ww.net') === '1'; } catch { /* Storage is optional. */ }
 
 let spend = 1;
 let aiming = false;
@@ -174,7 +178,7 @@ const events = (over: Partial<MapEvents> = {}): MapEvents => {
 };
 const handlers: Omit<MapEvents, 'live'> = {
   open() {
-    send({ t: 'join', v: KIND_PROTOCOL, name: me.name, el: me.el, key: key || undefined });
+    send({ t: 'join', v: KIND_PROTOCOL, name: me.name, el: me.el, key: playing === 'online' ? key : undefined });
   },
   message: heard,
   full() {
@@ -186,8 +190,9 @@ const handlers: Omit<MapEvents, 'live'> = {
     trace();
   },
   beat: onBeat,
-  closed() {
+  closed(message) {
     link = null;
+    if (message) return titleError(message);
     if (mode === 'joining') return titleError(SERVER?.includes('localhost') ? 'Could not reach the map server. Is npm run dev:server running? You can still play against bots here.' : 'Could not reach the map server. You can still play against bots here.');
     if (mode !== 'online') return;
     hud.toast('Lost the connection. Finding the way back.', 'bad');
@@ -198,19 +203,35 @@ const handlers: Omit<MapEvents, 'live'> = {
 
 const roomName = () => (room ? `${realmName().slice(0, 20)}-${room + 1}` : realmName());
 
+/** A bot minds a disconnected player's seat in that exact room for 45 seconds. */
+function restoreSeat() {
+  key = undefined;
+  room = fullRooms = 0;
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(seatStore) ?? 'null');
+    if (typeof saved?.key !== 'string' || !/^[\w-]{16,64}$/.test(saved.key)) return;
+    if (!Number.isInteger(saved.room) || saved.room < 0 || saved.room >= ROOMS) return;
+    key = saved.key;
+    room = saved.room;
+  } catch { /* A fresh seat works even without tab storage. */ }
+}
+
 function join(how: 'online' | 'solo') {
   unlock();
   setNight(1);
-  localStorage.setItem('ww.kind', JSON.stringify(me));
+  try { localStorage.setItem('ww.kind', JSON.stringify(me)); } catch { /* Keep this name in memory. */ }
   link?.close();
   link = null;
   mode = 'joining';
   if (how === 'solo') {
     const ev = events();
-    void solo(realmName(), owner, ev).then((l) => (ev.live() ? (link = l) : l.close()), () => titleError('The map did not load. Check your connection and try again.'));
+    void solo(realmName(), owner, ev).then((l) => (ev.live() ? (link = l) : l.close()), () => {
+      if (ev.live()) titleError('The map did not load. Check your connection and try again.');
+    });
     playing = 'solo';
   } else {
     playing = 'online';
+    restoreSeat();
     link = online(roomName(), owner, events());
   }
 }
@@ -238,8 +259,12 @@ function heard(m: KindServerMsg) {
       ends = m.ends;
       const fresh = you !== m.you || first;
       you = m.you;
-      key = m.key;
-      if (mode === 'online') sessionStorage.setItem('ww.kind.key', key);
+      // Bot rounds, including the spectator preview on the title, never own an online seat.
+      if (mode === 'online') {
+        key = m.key;
+        fullRooms = 0;
+        try { sessionStorage.setItem(seatStore, JSON.stringify({ room, key })); } catch { /* Reconnect in memory. */ }
+      }
       seats = [];
       for (const s of m.seats) seats[s.id] = s;
       rings = m.rings;
@@ -369,9 +394,11 @@ function heard(m: KindServerMsg) {
       sfx('nope');
       break;
     case 'full':
-      // Every seat has a person in it. Try the next room along.
+      // Try every room once, including earlier rooms if we started in overflow.
       link?.close();
-      if (++room < 9) link = online(roomName(), owner, events());
+      key = undefined;
+      room = (room + 1) % ROOMS;
+      if (++fullRooms < ROOMS) link = online(roomName(), owner, events());
       else titleError('Every room is full right now. Try again in a minute, or play against bots here.');
       break;
     case 'old':
@@ -623,7 +650,7 @@ addEventListener('keydown', (e) => {
   else if (k === '-') zoomBy(0.8);
   else if (k === 'p' && !e.repeat) {
     netOn = !netOn;
-    localStorage.setItem('ww.net', netOn ? '1' : '0');
+    try { localStorage.setItem('ww.net', netOn ? '1' : '0'); } catch { /* Session only. */ }
   } else keys.add(k);
 });
 addEventListener('keyup', (e) => keys.delete(e.key.toLowerCase()));
@@ -707,7 +734,7 @@ function title(msg = '') {
     gift.replaceChildren(h('b', {}, ELEMENTS[i].name + '. '), ARTS[i].gift, h('br'), h('b', {}, ARTS[i].name + '. '), ARTS[i].desc);
   };
   const go = (how: 'online' | 'solo') => {
-    const n = name.value.trim();
+    const n = name.value.trim() || (SERVER === null ? 'Firefly' : '');
     if (n.length < 2) {
       titleError('Pick a name first, at least two letters.');
       return name.focus();
@@ -731,7 +758,8 @@ function title(msg = '') {
       h('p', { class: 'msg', role: 'alert', hidden: !msg }, msg)),
     h('div', { class: 'foot' }, h('a', { href: realmName() === 'main' ? '/' : `/?realm=${realmName()}` }, 'Back to the 3D wild'), realmName() !== 'main' && h('span', {}, `Realm: ${realmName()}`))));
   pick(el);
-  if (!touch && !me.name) name.focus();
+  if (SERVER === null) name.placeholder = 'Firefly';
+  else if (!touch && !me.name) name.focus();
   // A round played out by bots, behind the title.
   const ev = events({ open() {}, closed() {} });
   void solo(realmName(), owner, ev, true).then((l) => (ev.live() ? (link = l) : l.close()), () => {});
@@ -765,7 +793,6 @@ function remembered() {
 }
 
 me = remembered();
-key = sessionStorage.getItem('ww.kind.key') ?? '';
 resize();
 if (!board.ok) {
   $('title').replaceChildren(h('div', { class: 'card' }, h('h1', {}, 'The Kindling'), h('p', { class: 'lede' }, 'This browser cannot draw the map. It needs WebGL 2, which may be switched off in its settings.'), h('a', { href: '/' }, 'Back to Wickwild')));

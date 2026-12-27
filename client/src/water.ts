@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { CELL, CHUNK, GRID } from '../../shared/world.ts';
 import { airUniforms, noiseTex } from './atmosphere.ts';
 import { surfaceUniforms } from './detail.ts';
+import { AURORA } from './firmament.ts';
 import { LAYER } from './surface/index.ts';
 
 export const waterMat = new THREE.ShaderMaterial({
@@ -35,6 +36,7 @@ export const waterMat = new THREE.ShaderMaterial({
     uniform highp sampler2DArray uSurfA;
     #include <common>
     #include <fog_pars_fragment>
+    ${AURORA}
     void main() {
       float t = skMisc.y, night = skMisc.x;
       vec2 p = vW.xz;
@@ -66,6 +68,10 @@ export const waterMat = new THREE.ShaderMaterial({
       vec3 r = reflect(-v, n);
       r.y = abs(r.y);
       vec3 sky = skyBase(r);
+      if (night > .05 && r.y > .015 && r.y < .98) {
+        sky += curtain(normalize(r.xz),r.y,t,0.) * night * .76
+          * smoothstep(.015,.17,r.y) * (1. - smoothstep(.68,.98,r.y));
+      }
       float cloud = smoothstep(0.52, 0.74, texture2D(uNoise, r.xz / (r.y + 0.25) * 0.11 + t * 0.0006).r);
       sky = mix(sky, mix(skSun * 0.9 + 0.1, vec3(0.1, 0.11, 0.22), night), cloud * 0.45 * smoothstep(0.02, 0.3, r.y));
       vec3 col = mix(body, sky, fres);

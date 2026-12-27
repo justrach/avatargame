@@ -15,7 +15,8 @@ export interface MapEvents {
   /** `owner` has been filled in with the whole board */
   full(): void;
   beat(f: BeatFrame): void;
-  closed(): void;
+  /** A message means the room declined the connection and retrying would repeat it. */
+  closed(message?: string): void;
 }
 
 function frames(owner: Uint8Array, ev: MapEvents) {
@@ -36,12 +37,15 @@ export function online(room: string, owner: Uint8Array, ev: MapEvents): MapLink 
   const read = frames(owner, ev);
   let done = false;
   let heard = performance.now();
-  const finish = () => {
+  const finish = (code?: number) => {
     if (done) return;
     done = true;
     clearInterval(watch);
     ws.close();
-    if (ev.live()) ev.closed();
+    if (!ev.live()) return;
+    if (code === 4001) return ev.closed('You continued this round in another tab.');
+    if (code === 4002) return ev.closed('Only one player per IP address can play at a time.');
+    ev.closed();
   };
   const watch = setInterval(() => {
     if (performance.now() - heard > SILENCE_MS) finish();
@@ -49,7 +53,7 @@ export function online(room: string, owner: Uint8Array, ev: MapEvents): MapLink 
   }, 2000);
   ws.onopen = () => {
     heard = performance.now();
-    if (ev.live()) ev.open();
+    if (!done && ev.live()) ev.open();
   };
   ws.onmessage = (e) => {
     if (done || !ev.live()) return;
@@ -57,8 +61,8 @@ export function online(room: string, owner: Uint8Array, ev: MapEvents): MapLink 
     if (typeof e.data === 'string') ev.message(JSON.parse(e.data));
     else read(new Uint8Array(e.data));
   };
-  ws.onclose = finish;
-  ws.onerror = finish;
+  ws.onclose = (e) => finish(e.code);
+  ws.onerror = () => finish();
   return {
     send: (m) => ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify(m)),
     close: () => {

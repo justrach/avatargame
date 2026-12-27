@@ -16,6 +16,8 @@ export interface PostQuality {
   bloom: boolean;
   /** water mirrors the land, by tracing rays through the finished picture */
   mirror: boolean;
+  /** Short screen-space rays towards the sun or moon for contact shadows. */
+  trace?: boolean;
 }
 
 const VERT = 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }';
@@ -26,6 +28,7 @@ const NOISE = 'float ign(vec2 p){ return fract(52.9829189 * fract(dot(p, vec2(0.
 
 /** Everything that happens between drawing the world and showing it. */
 export class Post {
+  readonly hdr: boolean;
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
@@ -41,16 +44,55 @@ export class Post {
   private tmp = new THREE.Vector3();
 
   private aoMat = pass(
-    { tDepth: { value: null }, uPx: { value: new THREE.Vector2() }, uLens: { value: new THREE.Vector4() } },
+    {
+      tDepth: { value: null }, uPx: { value: new THREE.Vector2() }, uLens: { value: new THREE.Vector4() },
+      uLight: { value: new THREE.Vector4() }, uAO: { value: true },
+    },
     `uniform sampler2D tDepth; uniform vec2 uPx; uniform vec4 uLens; // near, far, 1/P00, 1/P11
+    uniform vec4 uLight; // direction in camera space, strength
+    uniform bool uAO;
     ${NOISE}
     // Rebuild each point from the middle of a real depth texel. Half-size pixels
     // sit on the line between two of them, where rounding would pick at random.
-    vec3 at(vec2 uv) {
-      ivec2 size = textureSize(tDepth, 0);
-      ivec2 t = clamp(ivec2(uv * vec2(size) + 0.25), ivec2(0), size - 1);
+    vec3 pointAt(ivec2 t, ivec2 size) {
       float z = uLens.x * uLens.y / (uLens.y - texelFetch(tDepth, t, 0).r * (uLens.y - uLens.x));
       return vec3(((vec2(t) + 0.5) / vec2(size) * 2.0 - 1.0) * uLens.zw * z, -z);
+    }
+    vec3 at(vec2 uv) {
+      ivec2 size = textureSize(tDepth, 0);
+      return pointAt(clamp(ivec2(uv * vec2(size) + 0.25), ivec2(0), size - 1), size);
+    }
+    // Trace from the receiver towards the light. The shadow map handles distant
+    // blockers. Shorter samples at the origin pick up feet, foliage and trim.
+    float contact(vec3 p, vec3 n, float jitter) {
+      float facing = dot(n, uLight.xyz);
+      float z = -p.z;
+      if (facing <= 0.04 || z >= 55.0) return 0.0;
+      ivec2 size = textureSize(tDepth, 0);
+      float pixel = uPx.y * uLens.w * z;
+      float bias = 0.012 + pixel * 0.9;
+      vec3 origin = p + n * bias;
+      float reach = min(1.8, z * 0.35);
+      for (int i = 0; i < 10; i++) {
+        float f = (float(i) + 0.3 + 0.7 * jitter) * 0.1;
+        vec3 ray = origin + uLight.xyz * (reach * f * (0.4 + f * 0.6));
+        if (ray.z >= -uLens.x) break;
+        vec2 uv = 0.5 - 0.5 * ray.xy / (ray.z * uLens.zw);
+        if (any(lessThan(uv, vec2(0.0))) || any(greaterThanEqual(uv, vec2(1.0)))) break;
+        vec3 surface = pointAt(ivec2(uv * vec2(size)), size);
+        float gap = surface.z - ray.z;
+        // A finite depth slab rejects unrelated foreground silhouettes. Also
+        // require the hit to rise clear of the receiver's own tangent plane.
+        float thickness = 0.32 + 0.32 * f + pixel;
+        if (gap > bias && gap < thickness && dot(n, surface - p) > bias) {
+          vec2 edge = min(uv, 1.0 - uv);
+          float fade = smoothstep(0.0, 0.035, min(edge.x, edge.y))
+            * (1.0 - smoothstep(30.0, 55.0, z)) * (1.0 - smoothstep(0.55, 1.0, f));
+          return uLight.w * smoothstep(0.04, 0.45, facing) * fade
+            * (1.0 - smoothstep(0.65, 1.0, gap / thickness));
+        }
+      }
+      return 0.0;
     }
     void main() {
       vec3 p = at(vUv);
@@ -59,13 +101,17 @@ export class Post {
       // Use whichever neighbour is nearer in depth, so edges keep a true normal.
       vec3 l = p - at(vUv - vec2(uPx.x, 0.0)), r = at(vUv + vec2(uPx.x, 0.0)) - p;
       vec3 b = p - at(vUv - vec2(0.0, uPx.y)), t = at(vUv + vec2(0.0, uPx.y)) - p;
-      vec3 n = normalize(cross(abs(l.z) < abs(r.z) ? l : r, abs(b.z) < abs(t.z) ? b : t));
+      vec3 n = cross(abs(l.z) < abs(r.z) ? l : r, abs(b.z) < abs(t.z) ? b : t);
+      // Clamped neighbours at the edge can coincide with the receiver.
+      if (dot(n, n) == 0.0) { gl_FragColor = vec4(1.0, z, 0.0, 1.0); return; }
+      n = normalize(n);
       const float R = 1.5;
       float rad = clamp(R / (uLens.w * z) * 0.5, uPx.y * 4.0, 0.16);
-      float spin = ign(gl_FragCoord.xy) * 6.2832;
+      float jitter = ign(gl_FragCoord.xy);
+      float spin = jitter * 6.2832;
       vec2 fit = vec2(uPx.x / uPx.y, 1.0) * rad;
       float occ = 0.0;
-      for (int i = 0; i < 10; i++) {
+      if (uAO) for (int i = 0; i < 10; i++) {
         float k = (float(i) + 0.5) / 10.0;
         float a = spin + float(i) * 2.39996;
         vec3 q = at(vUv + vec2(cos(a), sin(a)) * k * fit) - p;
@@ -73,6 +119,7 @@ export class Post {
         occ += max(0.0, dot(n, q) - 0.012 * z - 0.02) / (d2 + 0.06) * max(0.0, 1.0 - d2 / (R * R * 1.6));
       }
       float ao = 1.0 / (1.0 + occ * 0.34);
+      if (uLight.w > 0.0) ao *= 1.0 - contact(p, n, jitter);
       gl_FragColor = vec4(mix(ao, 1.0, smoothstep(45.0, 95.0, z)), z, 0.0, 1.0);
     }`,
   );
@@ -240,11 +287,13 @@ export class Post {
     }`,
   );
 
-  constructor(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera) {
+  constructor(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera, allowHDR = true) {
     this.renderer = renderer;
     this.scene = scene;
     this.camera = camera;
-    this.main = this.makeMain(4);
+    this.hdr = allowHDR && (renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float'));
+    if (!this.hdr) this.q = { samples: 0, ao: false, rays: false, bloom: false, mirror: false };
+    this.main = this.makeMain(this.q.samples);
     const rt = (type: THREE.TextureDataType, format: THREE.PixelFormat = THREE.RGBAFormat) => new THREE.WebGLRenderTarget(1, 1, { type, format, depthBuffer: false });
     this.mid = rt(THREE.HalfFloatType);
     this.ao = [rt(THREE.HalfFloatType, THREE.RGFormat), rt(THREE.HalfFloatType, THREE.RGFormat)];
@@ -254,10 +303,15 @@ export class Post {
 
   private makeMain(samples: number) {
     const depthTexture = new THREE.DepthTexture(1, 1, THREE.UnsignedIntType);
-    return new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples, depthTexture });
+    return new THREE.WebGLRenderTarget(1, 1, {
+      type: this.hdr ? THREE.HalfFloatType : THREE.UnsignedByteType, samples, depthTexture,
+    });
   }
 
   setQuality(q: PostQuality) {
+    // Half-float AO stores linear distances, which a byte target would clamp.
+    // On devices without renderable floats the final colour pass reads RGBA8 directly.
+    if (!this.hdr) return;
     if (q.samples !== this.q.samples) {
       this.main.depthTexture?.dispose();
       this.main.dispose();
@@ -291,7 +345,7 @@ export class Post {
     renderer.render(this.scene, camera);
     let out: THREE.Texture = this.main.texture;
 
-    if (q.ao || q.rays || q.bloom || q.mirror) {
+    if (q.ao || q.trace || q.rays || q.bloom || q.mirror) {
       const mix = this.mixMat.uniforms;
       mix.tMain.value = out;
       mix.tAO.value = this.white;
@@ -306,10 +360,16 @@ export class Post {
         mix.uUp.value.set(0, 1, 0).transformDirection(camera.matrixWorldInverse);
         mix.uTime.value = air.misc[1];
       }
-      if (q.ao) {
+      if (q.ao || q.trace) {
         const p = camera.projectionMatrix.elements;
-        this.aoMat.uniforms.tDepth.value = this.main.depthTexture;
-        this.aoMat.uniforms.uLens.value.set(camera.near, camera.far, 1 / p[0], 1 / p[5]);
+        const u = this.aoMat.uniforms;
+        u.tDepth.value = this.main.depthTexture;
+        u.uLens.value.set(camera.near, camera.far, 1 / p[0], 1 / p[5]);
+        u.uAO.value = q.ao;
+        if (q.trace) {
+          const dir = this.tmp.copy(sky.dir).transformDirection(camera.matrixWorldInverse);
+          u.uLight.value.set(dir.x, dir.y, dir.z, 0.46 - 0.23 * sky.night);
+        } else u.uLight.value.w = 0;
         this.draw(this.aoMat, this.ao[0]);
         this.blurMat.uniforms.tAO.value = this.ao[0].texture;
         this.draw(this.blurMat, this.ao[1]);

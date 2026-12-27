@@ -1,3 +1,4 @@
+import { readLocal } from './storage.ts';
 // Keyboard, mouse and touch, reduced to one small state the game loop reads.
 
 export interface Actions {
@@ -23,17 +24,19 @@ export class Input {
   private queued = new Map<number, number>(); // one-shot cast code -> time
   private stick = { x: 0, y: 0 };
   private touchJump = false;
-  private canLock = true;
+  private deniedClicks = 0;
+  private pendingFailure?: () => void;
+  private drag?: { button: number; x: number; y: number; moved: boolean };
   private canvas: HTMLCanvasElement;
   private act: Actions;
-  sens = Number(localStorage.getItem('ww.sens') ?? 1);
+  sens = Number(readLocal('ww.sens') ?? 1);
 
   constructor(canvas: HTMLCanvasElement, act: Actions) {
     this.canvas = canvas;
     this.act = act;
     addEventListener('keydown', (e) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-      if (['Tab', 'Space', 'Quote', 'Slash'].includes(e.code)) e.preventDefault();
+      if (!act.busy() && ['Tab', 'Space', 'Quote', 'Slash'].includes(e.code)) e.preventDefault();
       if (!e.repeat) act.key(e.code, e);
       if (act.busy() || e.metaKey || e.ctrlKey) return;
       if (!e.repeat) {
@@ -48,52 +51,84 @@ export class Input {
       if (slot !== undefined) this.held[slot] = false;
     });
     addEventListener('blur', () => this.clear());
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) this.clear();
+    });
 
     canvas.addEventListener('mousedown', (e) => {
       if (this.touch || act.busy()) return;
-      if (!this.locked && this.canLock) {
-        this.grab();
+      if (!this.locked) {
+        if (!this.dragOnly) this.grab(true);
+        else this.drag = { button: e.button, x: e.clientX, y: e.clientY, moved: false };
         return;
       }
       if (e.button === 0) this.press(0);
       if (e.button === 2) this.press(1);
     });
     addEventListener('mouseup', (e) => {
+      if (this.drag?.button === e.button) {
+        // In drag mode, wait until release to tell a click from aiming.
+        if (!this.drag.moved && !act.busy() && (e.button === 0 || e.button === 2))
+          this.press(e.button === 0 ? 0 : 1);
+        this.drag = undefined;
+      }
       if (e.button === 0) this.held[0] = false;
       if (e.button === 2) this.held[1] = false;
     });
     canvas.addEventListener('contextmenu', (e) => e.preventDefault());
     addEventListener('mousemove', (e) => {
       if (this.touch || act.busy()) return;
-      // Some embedded browsers refuse pointer lock; there, dragging looks around.
-      if (this.locked || (!this.canLock && e.buttons)) this.turn(e.movementX * 0.0024, e.movementY * 0.0021);
+      if (this.locked) return this.turn(e.movementX * 0.0024, e.movementY * 0.0021);
+      const drag = this.drag;
+      if (!drag || !e.buttons) return;
+      const dx = e.clientX - drag.x;
+      const dy = e.clientY - drag.y;
+      if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+      drag.moved = true;
+      drag.x = e.clientX;
+      drag.y = e.clientY;
+      this.turn(dx * 0.0024, dy * 0.0021);
     });
-    canvas.addEventListener('wheel', (e) => act.zoom(Math.sign(e.deltaY)), { passive: true });
+    canvas.addEventListener('wheel', (e) => {
+      if (act.busy() || e.ctrlKey) return;
+      // A trackpad splits one scroll across many small pixel deltas.
+      const step = e.deltaMode === 1 ? 3 : e.deltaMode === 2 ? 1 : 100;
+      if (e.deltaY) act.zoom(Math.max(-1, Math.min(1, e.deltaY / step)));
+    }, { passive: true });
     document.addEventListener('pointerlockchange', () => {
+      this.pendingFailure = undefined;
+      this.deniedClicks = 0;
+      this.drag = undefined;
       this.locked = document.pointerLockElement === canvas;
       if (!this.locked) this.clear();
       act.lock(this.locked);
     });
-    document.addEventListener('pointerlockerror', () => this.refused());
+    document.addEventListener('pointerlockerror', () => this.pendingFailure?.());
     if (this.touch) this.bindTouch();
   }
 
-  grab() {
-    if (this.touch || this.locked || !this.canLock) return;
+  private get dragOnly() {
+    return typeof this.canvas.requestPointerLock !== 'function' || this.deniedClicks >= 2;
+  }
+  grab(click = false) {
+    if (this.touch || this.locked || this.pendingFailure) return;
+    if (!click) this.deniedClicks = 0;
+    if (this.dragOnly) return this.act.lock(true);
+    // Joining may outlive the original gesture. Even a click can fail just
+    // after Esc, so leave the capture hint up for one more try.
+    const failed = () => {
+      if (this.pendingFailure !== failed) return; // Promise and event can both fire.
+      this.pendingFailure = undefined;
+      if (click) this.deniedClicks++;
+      this.act.lock(this.dragOnly);
+    };
+    this.pendingFailure = failed;
     try {
       const p = this.canvas.requestPointerLock() as unknown as Promise<void> | undefined;
-      p?.catch?.((e: DOMException) => {
-        // SecurityError after a quick Esc is temporary; anything else means it is not allowed here.
-        if (e.name !== 'SecurityError') this.refused();
-      });
+      p?.catch?.(failed);
     } catch {
-      this.refused();
+      failed();
     }
-  }
-  /** Mouse capture is not allowed here, so fall back to dragging. */
-  private refused() {
-    this.canLock = false;
-    this.act.lock(true);
   }
   release() {
     this.clear();
@@ -102,6 +137,9 @@ export class Input {
   clear() {
     this.down.clear();
     this.held.fill(false);
+    this.pressed.clear();
+    this.queued.clear();
+    this.drag = undefined;
     this.stick.x = this.stick.y = 0;
     this.touchJump = false;
   }

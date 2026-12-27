@@ -222,9 +222,17 @@ function paint(f: Field) {
         t -= 0.03 * on * smooth(0.35, 0, fr);
       }
       if (vein[c + k] > 0) {
-        // the streak follows the bed but tips with each block, so it steps at every joint like a faulted vein
-        tint[i] = 0.5 * (1 - smooth(vein[c + k], vein[c + k] + aa, Math.abs(yl - lode[k] * b - blk[o + 1] * xl * 2.5)));
-        t += tint[i] * 0.12;
+        // A second seam splits off the main gold vein. The ore stands
+        // slightly proud of the stone and chips away at each joint.
+        const width = vein[c + k];
+        const offset = yl - lode[k] * b - blk[o + 1] * xl * 2.5;
+        const split = kink(540 + k, u, 17) * 0.06;
+        const splitEdge = Math.abs(offset + split) - width * 0.45;
+        const d = Math.min(Math.abs(offset) - width, splitEdge);
+        const m = smooth(aa, -0.2 * aa, d) * sat(width / aa * 2) * smooth(0, 0.04, Math.min(el, er));
+        tint[i] = 0.82 * m;
+        t += m * 0.14 - smooth(aa * 2, 0, Math.abs(d - aa)) * 0.04;
+        hm += m * 0.009;
       }
       const edge = Math.min(el, er, et, eb);
       // the groove along the nearest joint or seam, each as dark as it is open
@@ -266,6 +274,22 @@ function paint(f: Field) {
       m = sat(m) * face[i] * smooth(0.5, 0.56, h[i]);
       h[i] -= (m * 0.014) / DEPTH;
       tone[i] -= m * 0.03;
+    });
+  }
+
+  // Little plates of mica catch the light on exposed stone. Each flake
+  // has a bright and a dark face, fading together on smaller textures.
+  for (const s of scatter(81, 29)) {
+    if (s.a < 0.25) continue;
+    const size = 0.0025 + s.a * s.a * 0.005;
+    const tilt = (s.b - 0.5) * 1.3;
+    around(n, s.u, s.v, 1.4 * size + 1 / n, (i, dx, dy) => {
+      const y = dy + tilt * dx;
+      const dist = Math.abs(dx) + 1.8 * Math.abs(y) - size;
+      const m = smooth(1 / n, -1 / n, dist) * face[i];
+      h[i] += m * 0.012;
+      tone[i] += m * (0.22 * smooth(-0.5 / n, 0.5 / n, y) - 0.07);
+      tint[i] = Math.max(tint[i], m * 0.37);
     });
   }
 

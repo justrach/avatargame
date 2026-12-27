@@ -1,4 +1,5 @@
 import { type Field, type Spot, type Surface, around, hash, mix, mod, noise, rng, sat, scatter, smooth, wrapDelta } from './kit.ts';
+import { spark } from './spark.ts';
 
 const SPAN = 4;
 const CM = 0.01 / SPAN; // one centimetre in u, v
@@ -205,6 +206,24 @@ function paint(f: Field) {
     f.tone[i] = mix(0.31 + grain * 0.03, tone, on);
     f.tint[i] = on * s.green;
   });
+  // The masons cut the same spark that the Wicks sew on their cloaks.
+  // Recess it into the broad stones, with a worn pale rim and lichen in
+  // the cut. Turn each stamp along the grain of its own stone.
+  for (const s of STONES) {
+    if (s.r < 23 * CM || s.id % 3 !== 1) continue;
+    const r = s.r * 0.61;
+    around(n, s.u, s.v, r + 2 * px, (i, dx, dy) => {
+      if (own[i] !== s.id || sd[i] < s.bevel) return;
+      const d = spark((dx * s.mx + dy * s.my) / r, (dy * s.mx - dx * s.my) / r) * r + grit[i] * 0.45 * CM;
+      if (d > 2.7 * px) return;
+      const wear = smooth(s.bevel, s.bevel + 4 * CM, sd[i]) * (0.8 + 0.2 * layer[i]);
+      const recess = smooth(px, -px, d) * wear;
+      const lip = smooth(2 * px, 0, Math.abs(d - 0.7 * px)) * wear;
+      f.h[i] += 0.03 * lip - 0.13 * recess;
+      f.tone[i] += 0.16 * lip - 0.26 * recess;
+      f.tint[i] += recess * smooth(-0.3, 0.45, blotch[i]) * 0.6;
+    });
+  }
   // pits: mostly small, a few broad and shallow
   for (const p of scatter(41, 40, 1)) {
     const r = (1.2 + p.b * p.b * p.b * 4.2) * CM;

@@ -29,6 +29,7 @@ function tap(t: Float32Array, mu: number, mv: number, u: number, v: number): num
 }
 const table = (mu: number, mv: number, fn: (i: number, j: number) => number) => Float32Array.from({ length: mu * mv }, (_, k) => fn(k % mu, Math.floor(k / mu)));
 const GRAIN = table(72, 9, (i, j) => hash(8, i, j)); // fibres: far finer round the trunk than along it
+const STRANDS = table(168, 23, (i, j) => hash(9, i, j) - 0.5);
 const BIG = table(48, 48, (i, j) => noise(3, i / 48, j / 48, 3)); // the slow lean of the whole trunk
 const WOB = table(128, 128, (i, j) => noise(4, i / 128, j / 128, 10)); // a wobble for edges
 
@@ -76,6 +77,8 @@ function paint(f: Field) {
     const R = 0.027 + k.a * 0.018; // 8.5 to 14.5 cm across
     const tall = 0.85 + k.b * 0.4;
     const ph = k.a * 40;
+    const cutX = Math.cos(ph);
+    const cutY = Math.sin(ph);
     around(n, k.u, k.v, R * 3.4 * Math.max(1, tall), (i, dx, dy) => {
       const y = dy / tall;
       const r = Math.hypot(dx, y);
@@ -93,9 +96,12 @@ function paint(f: Field) {
       const pit = 1 - smooth(0.2, 0.2 + 2 * e, q);
       const ring = 1 - smooth(e, 2 * e, Math.abs(q - 0.4));
       const round = Math.sqrt(sat(1 - ((q - 0.78) / 0.24) ** 2));
+      // A drying check runs from the heart across the growth rings, petering out in the collar.
+      const cut = (1 - smooth(0, 1.7 * px, Math.abs(dx * cutY - y * cutX))) *
+        smooth(0.12, 0.3, (dx * cutX + y * cutY) / R) * (1 - smooth(0.67, 0.91, q));
       km[i] = Math.max(km[i], 1 - smooth(1.22, 1.22 + 2 * e, q));
-      kh[i] = mix(mix(0.5 - pit * 0.38 - ring * 0.14, 0.72 + 0.28 * round, rim), mix(0.12, 0.3, smooth(0.98, 1.22, q)), out);
-      kt[i] = mix(mix(0.46 - pit * 0.16 - ring * 0.1, 0.54 + 0.1 * round, rim), 0.32, out);
+      kh[i] = mix(mix(0.5 - pit * 0.38 - ring * 0.14, 0.72 + 0.28 * round, rim), mix(0.12, 0.3, smooth(0.98, 1.22, q)), out) - cut * 0.12;
+      kt[i] = mix(mix(0.46 - pit * 0.16 - ring * 0.1, 0.54 + 0.1 * round, rim), 0.32, out) - cut * 0.18;
     });
   }
 
@@ -209,9 +215,14 @@ function paint(f: Field) {
     const top = 0.86 + face * 0.1 - Math.abs(cx) * 0.6 - level - lift[k1] * 0.08 + big * 0.04;
     const fibre = tap(GRAIN, 72, 9, X / NX, Y / NY);
     const nick = Math.min(1, Math.max(0, (fibre - 0.66) / 0.06)) * flat;
+    // Fine threads follow the bent grain. A pale lip of exposed wood catches light at a snapped end.
+    const strand = tap(STRANDS, 168, 23, X / NX + fibre * 0.006, Y / NY) * wall;
+    const lip = sat(1 - Math.abs(signed + 0.003 + aa) / aa) * reach * flat;
     let hh = 0.04 + (top - 0.04) * wall - Math.max(crack * 0.22, groove * 0.3) * wall - nick * 0.1;
+    hh += strand * 0.053 + lip * 0.028;
     let tt = 0.3 + (0.1 + 0.2 * shade[k1] + face * 0.04 + ly * 0.2 + (fibre - 0.5) * 0.05) * ramp * (2 - ramp);
     tt += big * 0.06 - Math.max(crack, groove) * 0.12 * wall - nick * 0.07;
+    tt += strand * 0.15 + lip * 0.13;
     let tn = 0;
     if (lt[i] > 0) {
       const lich = Math.min(1, lt[i] * 1.5) * flat;
@@ -220,14 +231,15 @@ function paint(f: Field) {
       tn = lich;
     }
     if (mp[i] > 0 || mh[i] > 0) {
-      const lump = noise(10, u, v, 32);
+      const buds = noise(11, u, v, 96);
+      const lump = noise(10, u, v, 32) + buds * 0.3;
       const body = sat((mp[i] - 0.3 + lump * 0.25) / 0.08); // the patch ends bluntly, not in a point
       const lush = mp[i] * 0.024 + 0.003 + lump * 0.005 - edge; // metres inside the moss's own edge
       const moss = Math.max(sat(lush / aa) * body, sat(mh[i] * 3));
       const pad = sat(sat(lush / 0.02) * 0.4 + mh[i] * 0.5 + lump * 0.14);
       const bed = Math.max(hh, 0.42);
       hh = mix(hh, bed + (1 - bed) * pad, moss);
-      tt = mix(tt, 0.48 + pad * 0.26, moss);
+      tt = mix(tt, 0.48 + pad * 0.26 + buds * 0.14, moss);
       tn = Math.max(tn, moss);
     }
     if (km[i] > 0) {

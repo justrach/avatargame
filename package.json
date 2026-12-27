@@ -5,8 +5,18 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:voice": "node --env-file-if-exists=.env.local node_modules/vite/bin/vite.js --host 127.0.0.1",
     "dev:server": "wrangler dev --port 8787",
     "build": "vite build",
+    "build:preview": "node scripts/build-preview.ts",
+    "deploy:preview": "npm run build:preview && wrangler deploy --config preview/wrangler.jsonc",
+    "rally": "node tools/rally/rally.ts",
+    "build:wasm": "firejs scripts/build-wasm.cjs",
+    "hedra": "node --env-file-if-exists=.env.local scripts/hedra.ts",
+    "factions:write": "node --env-file-if-exists=.env.local scripts/factions.ts",
+    "trials": "node scripts/trials.ts",
+    "moons": "node scripts/moons.ts",
+    "verify:play": "node scripts/verify.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.worker.json && tsc --noEmit -p convex/tsconfig.json",
     "test": "vitest run",
     "bots": "node scripts/bots.ts",
@@ -26,11 +36,14 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261217.1",
+    "@mastra/core": "^1.91.0",
+    "@revyl/verify": "^0.9.4",
     "@types/node": "^26.6.12",
     "@types/three": "^0.188.0",
     "typescript": "^7.1.2",
     "vite": "^8.4.5",
     "vitest": "^5.1.2",
-    "wrangler": "^4.177.0"
+    "wrangler": "^4.177.0",
+    "zod": "^4.6.7"
   }
 }

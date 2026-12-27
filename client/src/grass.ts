@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { rand2, rng } from '../../shared/noise.ts';
+import { rand2, rng, smoothstep } from '../../shared/noise.ts';
 import { RING, type WorldGen } from '../../shared/world.ts';
 import { noiseTex, TINT_GLSL } from './atmosphere.ts';
 import { leafLight, SOFT_NORMAL, wind } from './geo.ts';
@@ -18,6 +18,12 @@ export interface GrassQuality {
   dense: number;
   /** metres */
   reach: number;
+}
+
+// Match the shader's thinning curve even on the first frame of a new cell.
+function visibleTufts(count: number, f: number) {
+  const want = (1 - 0.9 * smoothstep(0.06, 0.8, f)) * (1 - smoothstep(0.8, 1, f));
+  return Math.ceil(count * Math.min(1, want + 0.01));
 }
 
 function tuft(): THREE.BufferGeometry {
@@ -118,7 +124,18 @@ export class Grass {
   }
 
   setQuality(q: GrassQuality) {
+    if (q.dense !== this.q.dense) this.clear();
     this.q = q;
+  }
+
+  dispose() {
+    this.clear();
+    this.root.removeFromParent();
+    this.base.dispose();
+    this.mat.dispose();
+  }
+
+  private clear() {
     for (const c of this.cells.values()) this.drop(c.mesh);
     this.cells.clear();
   }
@@ -134,6 +151,7 @@ export class Grass {
 
   /** Returns true once everything in reach has been planted. */
   update(feet: THREE.Vector3, camera: THREE.Vector3, budget: number): boolean {
+    const deadline = performance.now() + budget;
     this.uFeet.value.copy(feet);
     this.uReach.value = this.q.reach;
     if (!this.q.dense) return true;
@@ -153,11 +171,8 @@ export class Grass {
         this.cells.delete(k);
       } else if (c.mesh) {
         // The shader shrinks the unwanted tufts to nothing; skip drawing them at all.
-        const f = d / R;
-        const t = Math.max(0, Math.min(1, (f - 0.06) / 0.74));
-        const want = 1 - 0.9 * t * t * (3 - 2 * t);
         c.mesh.visible = d < R;
-        (c.mesh.geometry as THREE.InstancedBufferGeometry).instanceCount = Math.ceil(c.count * Math.min(1, want + 0.01));
+        (c.mesh.geometry as THREE.InstancedBufferGeometry).instanceCount = visibleTufts(c.count, d / R);
       }
     }
     const todo: { i: number; j: number; d: number }[] = [];
@@ -167,17 +182,16 @@ export class Grass {
         if (d < R && !this.cells.has(pi + i + ',' + (pj + j))) todo.push({ i: pi + i, j: pj + j, d });
       }
     todo.sort((a, b) => a.d - b.d);
-    const t0 = performance.now();
     let left = todo.length;
     for (const t of todo) {
-      this.plant(t.i, t.j);
+      if (performance.now() >= deadline) break;
+      this.plant(t.i, t.j, t.d / R);
       left--;
-      if (performance.now() - t0 > budget) break;
     }
     return left === 0;
   }
 
-  private plant(ci: number, cj: number) {
+  private plant(ci: number, cj: number, distanceFraction: number) {
     const ox = ci * CELL;
     const oz = cj * CELL;
     // Soil and growth on a coarse grid, blended per tuft: far cheaper than asking the world each time.
@@ -227,7 +241,7 @@ export class Grass {
     for (const name of SHARED) g.setAttribute(name, this.base.attributes[name]);
     g.setAttribute('spot', new THREE.InstancedBufferAttribute(spot.slice(0, k * 4), 4));
     g.setAttribute('soil', new THREE.InstancedBufferAttribute(cols.slice(0, k * 3), 3));
-    g.instanceCount = k;
+    g.instanceCount = visibleTufts(k, distanceFraction);
     g.boundingSphere = new THREE.Sphere(new THREE.Vector3(CELL / 2, 0, CELL / 2), Math.hypot(CELL * 0.71, top + 1));
     const m = new THREE.Mesh(g, this.mat);
     m.position.set(ox, mid, oz);

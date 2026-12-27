@@ -122,6 +122,8 @@ export interface GuildView {
   maxBeacons: number;
   raidable: boolean;
   vault: number;
+  /** Lifetime banked spoils. Plunder never subtracts Lantern Drive progress. */
+  drive?: number;
   home: string;
   allies: string[];
   enemies: string[];
@@ -179,12 +181,18 @@ export interface DropView {
 // u  ended early   [u, id]                              a zone, trap or tether
 export type Ev = [string, ...number[]];
 
+// Older Workers omit these flags. An empty realm can still offer starter factions.
+export interface RealmFeatures {
+  factions: boolean;
+  perfectDodge: boolean;
+}
+
 // Everything below travels as JSON text. Snapshots and movement commands are
 // sent many times a second, so they have a compact binary form instead: see
 // the end of this file.
 export type ServerMsg =
   | { t: 'e'; e: Ev[] }
-  | { t: 'welcome'; id: number; pid: string; token?: string; realm: string; seed: number; epoch: number; roster: RosterEntry[]; beacons: BeaconView[]; drops?: DropView[] }
+  | { t: 'welcome'; id: number; pid: string; token?: string; realm: string; seed: number; epoch: number; roster: RosterEntry[]; beacons: BeaconView[]; drops?: DropView[]; features?: RealmFeatures }
   | { t: 'err'; m: string; fatal?: boolean }
   | { t: 'roster'; add?: RosterEntry[]; del?: number[] }
   | { t: 'prog'; p: Progress }

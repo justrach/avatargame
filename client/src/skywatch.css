@@ -1,0 +1,50 @@
+body:has(.skywatch[open]) #title { visibility: hidden; }
+.skywatch {
+  position: fixed; inset: 0; max-width: none; max-height: none; height: 100%; width: 100%;
+  padding: 0; margin: 0; background: transparent; border: 0; color: #fff6df;
+}
+.skywatch::backdrop { background: transparent; }
+.sky-pan {
+  position: absolute; inset: 0; width: 100%; height: 100%; cursor: grab;
+  touch-action: none; -webkit-tap-highlight-color: transparent; outline-offset: -4px;
+}
+.sky-pan:active { cursor: grabbing; }
+.sky-controls {
+  position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(180deg,#0b102a91,transparent 23%,transparent 78%,#0b102a8c);
+  padding: max(20px,env(safe-area-inset-top)) max(4vw,env(safe-area-inset-right)) max(24px,env(safe-area-inset-bottom)) max(4vw,env(safe-area-inset-left));
+  display: flex; flex-direction: column; align-items: center; justify-content: space-between;
+}
+.sky-controls header { display: flex; align-items: center; width: 100%; gap: 9px; }
+.sky-controls header div { margin-right: auto; text-shadow: 0 2px 5px #101025; }
+.sky-controls b { font: 400 clamp(26px,4vw,42px)/1 var(--display); }
+.sky-controls header span { display: block; font: 700 16px/1.2 var(--body); margin-top: 4px; }
+.sky-controls button { min-height: 44px; pointer-events: auto; }
+.sky-controls .btn { display: flex; align-items: center; justify-content: center; gap: 7px; background: #171228df; font-size: 18px; }
+.sky-controls .btn .ic { color: var(--lamp); }
+.sky-controls button:focus-visible { box-shadow: inset 0 0 0 3px white; }
+.sky-views {
+  width: min(100%, 450px); background: #171228eb; padding: 6px; clip-path: var(--cut);
+  display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 3px;
+}
+.sky-views button { display: grid; justify-items: center; gap: 5px; font: 400 18px/1 var(--display); padding: 8px 0; clip-path: var(--cut); }
+.sky-controls button:hover { background: #3b385c; }
+.sky-views button[aria-pressed=true] { color: var(--night); background: #ffe9ac; }
+.sky-views i { display: block; height: 22px; width: 74%; border-radius: 12px; }
+.sky-day { background: radial-gradient(circle at 65% 45%,#fff8d2 0 4px,transparent 5px),linear-gradient(#4296e6,#c0f4ff); }
+.sky-dusk { background: radial-gradient(circle at 35% 83%,#fff4c4 0 5px,transparent 6px),linear-gradient(#823968,#fd7851,#ffbd61); }
+.sky-moon { background: radial-gradient(circle at 56% 43%,#fffbdf 0 5px,transparent 6px),linear-gradient(#0f183d,#8274ad); }
+.sky-night { background: linear-gradient(115deg,#211b4a 2%,#5652a6 25%,#70e2cf 34%,#269585 49%,#221d52 70%,#845dac 90%); }
+@media (max-width:650px) {
+  .sky-controls header { display: grid; grid-template-columns: 1fr 1fr; }
+  .sky-controls header div { grid-column: 1/-1; }
+  .sky-controls .btn, .sky-views button { font-size: 16px; }
+  .sky-controls .btn { padding-inline: 6px; }
+}
+@media (max-height:480px) {
+  .sky-controls { padding-block: max(8px,env(safe-area-inset-top)) max(8px,env(safe-area-inset-bottom)); }
+  .sky-controls header { display: flex; }
+  .sky-controls header span { font-size: 14px; }
+  .sky-views button { padding: 4px 0; font-size: 16px; }
+  .sky-views i { height: 17px; }
+}

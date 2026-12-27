@@ -1,4 +1,5 @@
-import { type Surface, blur, fbm, hash, mix, noise, ridged, sat, scatter, smooth } from './kit.ts';
+import { type Surface, blur, fbm, hash, mix, noise, ridged, sat, scatter, smooth, wrapDelta } from './kit.ts';
+import { spark } from './spark.ts';
 
 // Handmade mulberry lantern paper: faint horizontal bamboo ribs from the deckle
 // mould, tangled long cotton and bast fibres, warm pulp mottling, and soft
@@ -20,14 +21,31 @@ const paper: Surface = {
 
     // Base pulp tooth + faint horizontal laid lines (mould ribs).
     f.each((i, u, v) => {
-      const mottle = fbm(31, u, v, 4, 4, 0.52);
+      const mottle = fbm(31, u, v, 4, 3, 0.52);
       const grain = fbm(37, u, v, 16, 3, 0.5);
-      const rib = Math.sin(v * Math.PI * 2 * 24 + fbm(41, u, v, 6, 2) * 0.45) * 0.5 + 0.5;
+      const fold = v + noise(41, u, v, 6) * 0.0025;
+      const rib = Math.sin(fold * Math.PI * 2 * 24) * 0.5 + 0.5;
       const chain = Math.pow(Math.max(0, Math.cos(u * Math.PI * 2 * 4)), 28);
       const crease = Math.pow(ridged(43, u, v, 3, 2, 0.45), 6);
-      h[i] = 0.5 + mottle * 0.16 + grain * 0.07 + rib * 0.08 + chain * 0.05 - crease * 0.16;
-      tone[i] = 0.5 + mottle * 0.06 + grain * 0.03 + (rib - 0.5) * 0.03 - crease * 0.05;
-      tint[i] = sat(0.08 + (0.5 - mottle) * 0.16 + crease * 0.18);
+      h[i] = 0.48 + mottle * 0.16 + grain * 0.09 + rib * 0.11 + chain * 0.05 - crease * 0.22;
+      tone[i] = 0.514 + mottle * 0.06 + grain * 0.04 + (rib - 0.5) * 0.042 - crease * 0.05;
+      tint[i] = sat(0.055 + (0.5 - mottle) * 0.16 + crease * 0.18);
+
+      // The slant of a lantern pane puts its centre just above v = 0.
+      // Press the Hearth mark into both rims, leaving the eye line clear.
+      const y = Math.abs(wrapDelta(0.036, fold)) - 0.337;
+      if (Math.abs(y) < 0.08) {
+        const x = Math.abs(wrapDelta(0, u * 4)) / 4;
+        const mark = spark(x / 0.064, y / 0.073) * 0.064;
+        const edge = Math.abs(y - 0.043) - 0.004;
+        const cord = Math.abs(y) - 0.007;
+        const d = Math.min(mark, Math.max(0.075 - x, Math.min(edge, cord)), Math.abs(x - 0.125) + Math.abs(y) - 0.023);
+        const pressed = smooth(0.85 / n, -0.85 / n, d);
+        const lip = smooth(0.012, 0, d) * (1 - pressed);
+        h[i] += 0.12 * lip - 0.19 * pressed;
+        tone[i] += 0.09 * lip - 0.235 * pressed;
+        tint[i] = mix(tint[i], 0.79, pressed);
+      }
     });
 
     // Scatter short & long pressed mulberry fibres that wrap across seams.

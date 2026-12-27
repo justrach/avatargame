@@ -2,7 +2,7 @@ import { type Field, type Surface, around, blur, clamp, mix, mod, noise, rng, sa
 
 // Meadow turf seen from straight above: fans of blades leaning out of clumps,
 // layered like shingles, with a dark mat in the cracks between them and small
-// gaps of bare soil. The accent is the colour of straw and daisy petals; soil
+// gaps of bare soil. The accent is the colour of straw and starflowers; soil
 // is the same hue painted dark.
 
 const TAU = Math.PI * 2;
@@ -103,7 +103,7 @@ const surface: Surface = {
   span: SPAN,
   depth: 0.06,
   base: 0x6b9343,
-  accent: 0xcfa970,
+  accent: 0xdead63,
   blend: 'mix',
   cavity: CAVITY,
   paint(f) {
@@ -179,9 +179,9 @@ const surface: Surface = {
         if (s.a + 0.5 * lush < drop || gapEdge(s.u, s.v) < -inset * CM) return;
         const r = rng(seed * 1000 + index);
         const lean = noise(7, s.u, s.v, 3) * 5 + r() * 2.6; // neighbours lean roughly together
-        const own = shade + 0.06 * lush + 0.1 * (r() - 0.5);
+        const own = shade + 0.1 * lush + 0.1 * (r() - 0.5);
         // some clumps, and most of the thin patches, are turning yellow
-        const warm = (r() < 0.3 ? 0.1 + 0.22 * r() : 0) + 0.09 * sat(-lush);
+        const warm = (r() < 0.3 ? 0.1 + 0.22 * r() : 0) + 0.22 * sat(-lush);
         // where the tall clumps thin out, the middle layer thickens
         for (let m = 0; m < (drop || lush > -0.1 ? fans : fans + 1); m++) {
           const a = r() * TAU;
@@ -215,7 +215,7 @@ const surface: Surface = {
       fan(r, 4, s.u - Math.cos(lean) * len * 0.45, s.v - Math.sin(lean) * len * 0.45, lean, s.b, len, 1.6 * CM, 0.24, 0.22, 0.37 + 0.08 * (r() - 0.5), 0);
     });
 
-    /** a clover leaf: three egg-shaped leaflets, each paler towards its tip and creased down the middle */
+    /** Three leaflets with a pale chevron across the crease, like white clover. */
     const clover = (u: number, v: number, turn: number, r: number, top: number, shade: number) => {
       for (let p = 0; p < 3; p++) {
         const ca = Math.cos(turn + (p * TAU) / 3);
@@ -225,32 +225,41 @@ const surface: Surface = {
           const across = dy * ca - dx * sa;
           const q = Math.sqrt(along * along + (across * across) / (r * r * (0.62 + 0.2 * along) ** 2));
           ink[0] = top - 0.05 * q * q;
-          ink[1] = shade + 0.07 * along + 0.07 * (smooth(-aa, aa, across) - 0.5);
+          const stripe = smooth(0.16 * r + aa, 0, Math.abs((along - 0.4) * r + Math.abs(across) * 0.6));
+          ink[1] = shade + 0.07 * along + 0.1 * (smooth(-aa, aa, across) - 0.5) + 0.15 * stripe;
+          ink[2] = 0.28 * stripe;
           return (q - 1) * r * 0.85;
         });
       }
     };
-    /** a daisy: a scalloped ring of pale petals round a darker eye */
-    const daisy = (u: number, v: number, r: number, turn: number) =>
+    /** Four broad petals echo the spark on the Wicks' cloaks, with a
+     *  shorter petal between each pair and a dark button in the middle. */
+    const starflower = (u: number, v: number, r: number, turn: number) =>
       stamp(pile, u, v, r, (dx, dy, ink) => {
         const d = Math.sqrt(dx * dx + dy * dy);
-        const eye = smooth(0.4 * r + aa, 0.4 * r - aa, d);
-        ink[0] = 0.9 + 0.1 * eye;
-        ink[1] = mix(0.84, 0.32, eye);
+        const lobe = Math.cos(Math.atan2(dy, dx) * 4 + turn);
+        const eye = smooth(0.26 * r + aa, 0.26 * r - aa, d);
+        ink[0] = 0.84 + 0.07 * lobe + 0.13 * eye;
+        ink[1] = mix(0.65 + 0.19 * lobe, 0.21, eye);
         ink[2] = 1;
-        return d - r * (0.84 + 0.16 * Math.cos(Math.atan2(dy, dx) * 7 + turn));
+        return d - r * (0.46 + 0.19 * lobe + 0.35 * lobe * lobe);
       });
-    // clover in loose patches, daisies alone or in twos and threes, a few dry straws lying across the clumps
+    // Clover and starflowers grow together. The larger flower leads the
+    // cluster, smaller buds trail away along the edge of the leaves.
     scatter(81, 5, 1).forEach((s, index) => {
       for (let m = s.a < 0.35 ? 0 : 2 + Math.floor(s.b * 4); m > 0; m--) {
         const r = rng(81000 + index * 8 + m);
-        jobs.push({ z: 1.9 + 1.2 * r(), draw: () => clover(s.u + (r() - 0.5) * 24 * CM, s.v + (r() - 0.5) * 24 * CM, r() * TAU, (3 + 0.8 * r()) * CM, 0.55 + 0.25 * r(), 0.48 + 0.06 * r()) });
+        jobs.push({ z: 2.3 + 1.2 * r(), draw: () => clover(s.u + (r() - 0.5) * 32 * CM, s.v + (r() - 0.5) * 32 * CM, r() * TAU, (3.5 + 1.5 * r()) * CM, 0.55 + 0.25 * r(), 0.43 + 0.06 * r()) });
       }
-    });
-    scatter(91, 4, 1).forEach((s, index) => {
-      for (let m = s.a < 0.3 ? 0 : 1 + Math.floor(s.b * 3); m > 0; m--) {
-        const r = rng(91000 + index * 8 + m);
-        jobs.push({ z: 5, draw: () => daisy(s.u + (r() - 0.5) * 22 * CM, s.v + (r() - 0.5) * 22 * CM, (2.8 + 0.8 * r()) * CM, r() * TAU) });
+      if (s.a < 0.45) return;
+      const rand = rng(91000 + index);
+      const radius = (4 + 2.5 * rand()) * CM;
+      for (let k = 0; k < 1 + Math.floor(s.b * 3); k++) {
+        const a = (s.a * TAU + k) * 2;
+        const len = k * radius * 1.85;
+        const x = s.u + Math.cos(a) * len;
+        const y = s.v + Math.sin(a) * len;
+        jobs.push({ z: 5, draw: () => starflower(x, y, radius * (1 - k * 0.23), rand() * TAU) });
       }
     });
     for (const s of scatter(95, 5, 1)) {

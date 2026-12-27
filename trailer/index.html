@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#171228">
+  <meta name="description" content="Take a four-second leap through the Hearth in Wickwild. Watch First Light in HD or 4K with stereo sound.">
+  <link rel="icon" href="/icon.svg">
+  <title>First Light · Wickwild</title>
+  <style>
+    @font-face { font-family: Londrina; src: url('/title.woff2') format('woff2'); font-display: swap }
+    * { box-sizing: border-box }
+    body { margin:0; min-height:100vh; min-height:100svh; display:grid; place-items:center; color:#fff2cd;
+      background:radial-gradient(ellipse at 68% 15%,#492139,transparent 65%), #141024; font: 16px system-ui,sans-serif }
+    main { width:min(1040px,94vw); padding:28px 0 }
+    header, footer, nav, .brand { display:flex; align-items:center; gap:12px; flex-wrap:wrap }
+    header, footer { justify-content:space-between; margin: 0 2px }
+    .brand { font: 32px Londrina,sans-serif; color:#ffce73; gap:8px }
+    h1 { font: 400 clamp(36px,6vw,58px)/1 Londrina,sans-serif; margin:0 }
+    video { display:block; background:#0d0916; aspect-ratio:16/9; width:100%; border-radius:14px; margin:18px 0;
+      box-shadow:0 0 0 1px #ffc56555,0 18px 64px #09051466 }
+    footer { color:#e9d5cc; font-size:14px }
+    a { color:#ffd479; font-size:15px; font-weight:650; text-underline-offset:4px; padding:12px 0 }
+    a:hover { color:white }
+    a:focus-visible { outline:2px solid #ffca59; outline-offset:4px }
+    @media(max-width:600px) { .brand { font-size:25px } footer { flex-direction:column; gap:6px } }
+    @media(orientation:landscape) and (max-height:640px) {
+      main { width:min(92vw,calc((100svh - 104px) * 16 / 9)); padding:6px 0 }
+      header, footer { justify-content:center }
+      header, footer span { display:none }
+      video { margin:6px 0 }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div class="brand"><img src="/icon.svg" width="36" height="36" alt="">Wickwild</div>
+      <h1>First Light</h1>
+    </header>
+    <video controls playsinline loop preload="none" poster="/poster.jpg" aria-label="First Light. A lantern-headed Wick runs through a golden hoop at sunset.">
+      <source src="/first-light.mp4" type="video/mp4">
+      <a href="/first-light.mp4">Watch First Light</a>
+    </video>
+    <footer>
+      <span>4 seconds &nbsp;·&nbsp; 60 fps &nbsp;·&nbsp; Stereo</span>
+      <nav aria-label="MP4 files">
+        <a href="/first-light.mp4">Watch HD</a>
+        <a href="/first-light-4k.mp4">Watch 4K</a>
+        <a href="/first-light-4k.mp4" download>Download 4K ↓</a>
+      </nav>
+    </footer>
+  </main>
+</body>
+</html>

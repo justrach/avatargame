@@ -1,0 +1,122 @@
+/* The same stitched shield appears on the recruiting banners and the HUD. */
+.faction-banner { --cloth: #31263d; --foil: #ffdb88; }
+.faction-banner.flame { --cloth: #772531; }
+.faction-banner.wave { --cloth: #11525a; }
+.faction-banner.star { --cloth: #442976; }
+.faction-crest { display: block; width: 98px; height: auto; filter: drop-shadow(0 4px 0 #160d243d); }
+
+#panel .sheet.factions { width: min(850px, 100vw - 28px); min-width: 0; }
+.faction-feedback { position: fixed; bottom: 5vh; left: 50%; translate: -50% 0; width: max-content; max-width: 92vw; text-align: center; pointer-events: none; }
+#panel .factions > h2 { padding-right: 68px; }
+#panel .factions .field { min-width: 0; }
+#panel .factions td { overflow-wrap: anywhere; }
+#panel .factions .x { background: var(--night); color: var(--paper); }
+.faction-deck { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; padding-top: 4px; }
+#panel .faction-banner {
+  background:
+    repeating-linear-gradient(36deg, transparent 0 8px, #ffedb407 8px 9px),
+    linear-gradient(165deg, color-mix(in srgb, var(--c) 35%, var(--cloth)), var(--cloth) 40%, #171228bb),
+    var(--cloth);
+  display: flex;
+  align-items: center;
+  color: #fff7dd;
+  text-wrap: balance;
+  clip-path: var(--cut);
+}
+#panel button.faction-banner {
+  text-align: center;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 18px 13px 16px;
+  outline-offset: -6px;
+  border-top: 5px solid var(--c);
+}
+.faction-info { display: flex; flex: 1; flex-direction: column; align-items: center; }
+.faction-info strong { font: 900 29px/1 var(--display); }
+.faction-line { display: block; font-weight: 700; line-height: 1.15; margin-top: 6px; color: var(--foil); }
+.faction-doctrine { font-size: 16px; margin: 9px 0 13px; line-height: 1.15; }
+.faction-roll { display: block; font: 700 13px/1.15 var(--body); letter-spacing: .045em; text-transform: uppercase; margin-top: auto; color: var(--paper-2); }
+.faction-join {
+  display: block;
+  padding: 9px 14px;
+  background: var(--paper);
+  color: var(--ink);
+  font: 400 20px/1 var(--display);
+  letter-spacing: .03em;
+  align-self: stretch;
+  clip-path: var(--cut);
+}
+.faction-banner:is(:hover, :focus-visible):enabled .faction-join { background: var(--foil); }
+.faction-banner:disabled { cursor: default; }
+.faction-banner:disabled .faction-join { opacity: .65; }
+@media (prefers-reduced-motion: no-preference) {
+  .faction-crest { transition: transform .2s ease; }
+  .faction-banner:is(:hover, :focus-visible):enabled .faction-crest { transform: translateY(-2px) scale(1.06); }
+}
+
+#panel header.faction-banner { margin: -24px -28px 0; gap: 20px; padding: 22px 82px 23px 26px; }
+#panel header.faction-banner p { margin: 5px 0 0; line-height: 1.2; }
+header.faction-banner .faction-crest { flex-shrink: 0; width: 110px; }
+header.faction-banner .faction-roll { margin-bottom: 5px; }
+.faction-stats { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; margin: 14px 0; font-variant-numeric: tabular-nums; }
+.faction-stats b { font: 400 20px/1 var(--display); }
+.faction-drive { background: #fffaeb; padding: 14px 18px; clip-path: var(--cut); }
+.drive-heading, .drive-body, .drive-meter { display: flex; align-items: center; gap: 16px; }
+.drive-heading { margin-bottom: 8px; }
+#panel .faction-drive h3, #panel .faction-drive p { margin: 0; }
+.drive-body .btn { flex-shrink: 0; font-size: 18px; }
+.drive-body p { line-height: 1.2; }
+.drive-meter { flex: 1; gap: 8px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.drive-meter progress {
+  appearance: none;
+  display: block;
+  border: 0;
+  background: var(--paper-2);
+  width: 1px;
+  flex: 1;
+  height: 10px;
+}
+.drive-meter progress::-webkit-progress-bar { background: transparent; }
+.drive-meter progress::-webkit-progress-value { background: var(--coral); }
+.drive-meter progress::-moz-progress-bar { background: var(--coral); }
+.who .faction-banner { display: flex; align-items: center; gap: 5px; background: #171228cf; padding: 5px 10px 6px 6px; clip-path: var(--cut); }
+.who .faction-crest { width: 40px; }
+.who .faction-banner strong { font: 400 16px/1 var(--display); }
+.who .drive-meter { margin-top: 3px; font-size: 13px; }
+.who .drive-meter progress { height: 5px; min-width: 44px; background: #504364; }
+.who .drive-meter progress::-webkit-progress-value { background: var(--lamp); }
+.who .drive-meter progress::-moz-progress-bar { background: var(--lamp); }
+
+@media (max-width: 1300px) {
+  .who .faction-banner > div { display: none; }
+}
+@media (max-width: 600px) {
+  .who .faction-banner { display: none; }
+}
+@media (max-width: 720px) {
+  #panel .sheet.factions { padding: 22px 16px; width: min(100%, 100vw - 28px); }
+  #panel .factions h2 { font-size: 34px; }
+  .faction-deck { grid-template-columns: 1fr; gap: 9px; }
+  #panel button.faction-banner {
+    display: grid;
+    grid-template-columns: 70px 1fr;
+    padding: 12px;
+    gap: 6px 10px;
+    border-top: none;
+    border-left: 4px solid var(--c);
+    text-align: left;
+  }
+  .faction-info { grid-area: 1 / 2 / 3; align-items: start; }
+  .faction-info strong { font-size: 24px; }
+  .faction-line, .faction-doctrine { font-size: 15px; }
+  .faction-roll { font-size: 12px; }
+  .faction-doctrine { margin: 5px 0 8px; }
+  .faction-join { font-size: 15px; padding-inline: 2px; text-align: center; align-self: start; }
+  #panel .faction-crest { width: 66px; }
+  #panel header.faction-banner { gap: 10px; padding: 18px 14px; margin: -22px -16px 0; align-items: start; }
+  header.faction-banner .faction-roll { min-height: 22px; padding-right: 60px; }
+  .faction-drive { padding: 12px; }
+  .drive-heading, .drive-body { flex-direction: column; align-items: stretch; gap: 6px; }
+  .faction-stats { display: grid; grid-template-columns: 1fr 1fr; }
+}

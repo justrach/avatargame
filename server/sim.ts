@@ -36,6 +36,8 @@ export interface Status {
   shieldEnd: number;
   haste: number;
   iframe: number;
+  /** First damaging hit avoided before this time refunds the dodge. */
+  perfectUntil: number;
   overglow: number;
   rx: number;
   /** branded until this time, by this unit */
@@ -51,7 +53,7 @@ export interface Status {
 
 export const newStatus = (): Status => ({
   burn: 0, burnDps: 0, burnSrc: 0, burnTick: 0, soak: 0, slow: 0, root: 0, stun: 0, ccFree: 0,
-  shield: 0, shieldEnd: 0, haste: 0, iframe: 0, overglow: 0, rx: 0, mark: 0, markSrc: 0, hide: 0, counter: 0, chan: 0,
+  shield: 0, shieldEnd: 0, haste: 0, iframe: 0, perfectUntil: 0, overglow: 0, rx: 0, mark: 0, markSrc: 0, hide: 0, counter: 0, chan: 0,
 });
 
 export interface Unit {
@@ -305,6 +307,7 @@ export class Sim {
       s.player = p;
       this.send(p, {
         t: 'welcome', id: p.id, pid: rec.pid, token, realm: this.realm, seed: this.gen.seed, epoch: this.epoch,
+        features: { factions: true, perfectDodge: true },
         roster: [...this.players.values()].map((q) => this.rosterEntry(q)), beacons: this.social.beaconViews(), drops: this.social.dropViews(),
       });
       this.pushProgress(p);

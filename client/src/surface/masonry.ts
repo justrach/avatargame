@@ -1,4 +1,5 @@
 import { type Field, type Surface, around, hash, mix, mod, noise, rng, sat, scatter, smooth, wrapDelta } from './kit.ts';
+import { spark } from './spark.ts';
 
 // Coursed, hand-dressed stone for walls: u runs along the wall, v points up.
 const S = 2.8; // metres across the tile; the wall is laid out and painted in metres
@@ -228,6 +229,21 @@ function paint(f: Field) {
           if (v > dent[i]) dent[i] = v;
         });
       }
+
+    // The masons signed the tall headers. Recess the mark with the same
+    // chisel as the tool strokes and leave the stone round it polished.
+    if (hh > 0.3) {
+      const radius = hw * 0.68;
+      around(n, cx / S, cy / S, (hh - 0.05) / S, (i, dx, dy) => {
+        const x = Math.abs(dx * S);
+        const y = Math.abs(dy * S);
+        const seal = spark(x / radius, y / (radius * 1.2)) * radius;
+        const point = x + Math.abs(y - hh * 0.65) - 0.028;
+        const cut = smooth(e, -e, Math.min(seal, point));
+        const flat = smooth(radius + 0.034, radius, x + 0.55 * y);
+        dent[i] = mix(dent[i], 0.78 * cut, flat);
+      });
+    }
 
     // one block in ten is cracked through, across its short side
     if (k % 10 === 4) {

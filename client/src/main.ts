@@ -1,9 +1,11 @@
+import { readLocal, writeLocal } from './storage.ts';
 import '@fontsource/londrina-solid/latin-400.css';
 import '@fontsource/londrina-solid/latin-900.css';
 import '@fontsource/alegreya-sans/latin-500.css';
 import '@fontsource/alegreya-sans/latin-700.css';
 import './style.css';
 import * as THREE from 'three';
+import { DRIVE_GOAL, FACTIONS } from '../../shared/factions.ts';
 import { ACT_CALL, ACT_DAZE, ACT_ERUPT, ACT_NOVA, ACT_RUSH, ACT_SLAM, ACT_SWEEP, DUMMY, MOBS } from '../../shared/mobs.ts';
 import {
   BRACE_SPEED, CAST_DODGE, CAST_ULT, castOf, CHANNEL_SPEED, DODGE, ELEMENTS, EMBER, flies, FOCUS_REGEN, GALE, MOB_LOB, MOB_SLAM, MOB_SPIT, moveAt, moveIndex,
@@ -13,92 +15,140 @@ import { clamp, lerp } from '../../shared/noise.ts';
 import { applyBlink, applyImpulse, BTN_AIM, BTN_JUMP, newBody, stepBody, STEP, type Body, type Mods } from '../../shared/physics.ts';
 import {
   cdAt, F_BRACE, F_BURN, F_DEAD, F_GLIDE, F_GROUND, F_HIDE, F_MARK, F_OVERGLOW, F_SAFE, F_SOAK, F_SWIM, GUILD_COLORS, MAX_CMDS, PROTOCOL, quantCmd, REWIND_MAX_MS,
-  type BeaconView, type ClientMsg, type Ev, type Look, type MeState, type RosterEntry, type ServerMsg, type SnapView,
+  type BeaconView, type ClientMsg, type Ev, type MeState, type RosterEntry, type ServerMsg, type SnapView,
 } from '../../shared/protocol.ts';
 import { turnTo } from '../../shared/track.ts';
 import { BIOMES, HEARTH_Y, inHearth, inRing, realmSeed, WorldGen, type Landmark } from '../../shared/world.ts';
 import { castSound, setNight, sfx, unlock } from './audio.ts';
 import { Creature } from './creatures.ts';
-import { setDetail } from './detail.ts';
+import { restoreDetail, setDetail } from './detail.ts';
 import { FarLand } from './far.ts';
+import { FirstLight } from './first-light.ts';
 import { Fx } from './fx.ts';
 import { wind } from './geo.ts';
 import * as account from './account.ts';
 import { Input } from './input.ts';
 import { Ghost, Playout } from './interp.ts';
+import { joinWorld } from './join.ts';
+import { LanternRun } from './lantern-run.ts';
 import { WorldMap } from './map.ts';
 import { connect, practice, realmName, SERVER, shaping, traffic, type Link } from './net.ts';
 import { isClean } from './netsim.ts';
 import { Places } from './places.ts';
-import { Post, type PostQuality } from './post.ts';
+import { Post } from './post.ts';
 import { Predictor, type PredCmd } from './predict.ts';
+import { filmSize } from './resolution.ts';
 import { captureError, initSentry } from './sentry.ts';
+import { MoonGate, frameSchool } from './school-scene.ts';
 import { Sky } from './sky.ts';
-import { Terrain, type Quality } from './terrain.ts';
-import { Ui, type Saved } from './ui.ts';
+import { Skywatch } from './skywatch.ts';
+import { AutoQuality, budget, graphics, graphicsLink, isMacSafari, preset, profile, renderRatio, traceMode, type Device, type Level } from './graphics.ts';
+import { Terrain } from './terrain.ts';
+import { Ui, type Saved, type StartOptions } from './ui.ts';
 import { Wick } from './wick.ts';
 
 // ------------------------------------------------------------------ renderer
 
 initSentry('wickwild', realmName());
 const canvas = document.getElementById('view') as HTMLCanvasElement;
-canvas.addEventListener('webglcontextlost', () => {
-  captureError(new Error('WebGL context lost'), { surface: 'wickwild', realm: realmName() });
-});
+const lite = new URLSearchParams(location.search).get('lite') === '1';
+const macSafari = isMacSafari(navigator.userAgent, navigator.maxTouchPoints || 0);
 // The picture is smoothed and toned in post.ts, so the canvas itself needs neither.
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
+function createRenderer() {
+  try {
+    return new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
+  } catch (error) {
+    document.getElementById('boot-status')!.textContent =
+      'The 3D world needs WebGL 2. Try opening this link in your device’s main browser or watch the film here.';
+    throw error;
+  }
+}
+const renderer = createRenderer();
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
 const scene = new THREE.Scene();
 const FOV = 62;
 const camera = new THREE.PerspectiveCamera(FOV, 1, 0.15, 2600);
-const post = new Post(renderer, scene, camera);
+const post = new Post(renderer, scene, camera, !lite);
 
-interface Level extends Quality, PostQuality {
-  ratio: number;
-  shadow: number;
-  span: number;
-  /** how sharp painted surfaces stay when seen at a slant */
-  aniso: number;
-}
-const LEVELS: Record<string, Level> = {
-  high: { view: 7, grass: { dense: 1900, reach: 88 }, leafy: 1.9, ratio: 1.6, shadow: 4096, span: 150, aniso: 8, samples: 4, ao: true, rays: true, bloom: true, mirror: true },
-  medium: { view: 6, grass: { dense: 800, reach: 60 }, leafy: 1.1, ratio: 1.15, shadow: 2048, span: 110, aniso: 4, samples: 2, ao: true, rays: false, bloom: true, mirror: false },
-  low: { view: 4, grass: { dense: 0, reach: 0 }, leafy: 0, ratio: 0.9, shadow: 0, span: 0, aniso: 1, samples: 0, ao: false, rays: false, bloom: false, mirror: false },
+const gl = renderer.getContext() as WebGL2RenderingContext;
+const device: Device = {
+  touch: matchMedia('(pointer: coarse)').matches,
+  macSafari,
+  cores: navigator.hardwareConcurrency || 4,
+  memory: (navigator as Navigator & { deviceMemory?: number }).deviceMemory,
+  maxSize: Math.min(renderer.capabilities.maxTextureSize, gl.getParameter(gl.MAX_RENDERBUFFER_SIZE)),
+  hdr: post.hdr,
+  samples: post.hdr && !macSafari ? Array.from(gl.getInternalformatParameter(gl.RENDERBUFFER, gl.RGBA16F, gl.SAMPLES) ?? []) : [],
 };
-let level = 'high';
-const quality = () => LEVELS[level];
+const limits = budget(device);
+let auto = new AutoQuality(device);
+let selection = preset(lite ? 'low' : readLocal('ww.quality'));
+let trace = traceMode(lite ? 'off' : readLocal('ww.trace'));
+let level: Level = selection === 'auto' ? auto.level : selection;
+let settings = profile(level, trace, device);
+const skywatch = new Skywatch(canvas);
 
 const gen = new WorldGen(realmSeed(realmName()), 900);
 const sky = new Sky(scene);
-const terrain = new Terrain(scene, gen, quality());
+const terrain = new Terrain(scene, gen, settings);
 const far = new FarLand(scene, gen, (x, z, h, out) => terrain.distant(x, z, h, out));
 const places = new Places(scene, gen);
+const lanternRun = new LanternRun(scene);
+let gate: MoonGate | undefined;
+function lightGate(streak: number) {
+  if (!gate) {
+    gate = new MoonGate();
+    scene.add(gate.root);
+  }
+  gate.root.visible = true;
+  gate.light(streak);
+}
+let recordingSize: ReturnType<typeof filmSize> | undefined;
+const firstLight = new FirstLight(scene, (active) => {
+  recordingSize = active ? filmSize(innerHeight > innerWidth) : undefined;
+  canvas.style.objectFit = active ? 'contain' : '';
+  resize();
+});
 const worldMap = new WorldMap(gen);
 
 function resize() {
-  const q = quality();
-  const w = innerWidth;
-  const h = innerHeight;
-  const ratio = Math.min(devicePixelRatio, q.ratio);
-  renderer.setPixelRatio(ratio);
-  renderer.setSize(w, h, false);
-  post.setSize(Math.floor(w * ratio), Math.floor(h * ratio));
+  const w = recordingSize?.width ?? Math.max(1, innerWidth);
+  const h = recordingSize?.height ?? Math.max(1, innerHeight);
+  const scale = selection === 'auto' ? auto.scale : 1;
+  const ratio = recordingSize ? 1 : renderRatio(w, h, devicePixelRatio, level, scale, device);
+  renderer.setDrawingBufferSize(w, h, ratio);
+  post.setSize(Math.max(1, Math.floor(w * ratio)), Math.max(1, Math.floor(h * ratio)));
   camera.aspect = w / h;
   // Upright phones see a thin slice of the world, so give them a taller one.
   camera.fov = w < h ? 76 : FOV;
   camera.updateProjectionMatrix();
   fx.scale.value = (h * ratio) / (2 * Math.tan((camera.fov * Math.PI) / 360));
 }
-function setLevel(l: string) {
-  level = l;
-  const q = quality();
+function setLevel(q: string) {
+  selection = preset(q);
+  if (selection === 'auto') auto = new AutoQuality(device);
+  applyGraphics();
+}
+
+function applyGraphics() {
+  const next = selection === 'auto' ? auto.level : selection;
+  const q = profile(next, trace, device);
+  settings = q;
+  if (level !== next) terrain.setQuality(q);
+  level = next;
   sky.setShadows(q.shadow, q.span);
+  sky.setDetail(q.rich);
   post.setQuality(q);
-  setDetail(1, q.aniso);
-  terrain.setQuality(q);
-  far.inner.value = (q.view - 0.4) * 64;
+  setDetail(1, Math.min(renderer.capabilities.getMaxAnisotropy() || 1, q.aniso), limits.tile, macSafari ? 2 : 4);
+  far.inner.value = (q.view - .4) * 64;
   resize();
+}
+
+function graphicsStatus() {
+  const mode = lite ? 'Lite · ' : selection === 'auto' ? 'Auto · ' : '';
+  const rays = device.hdr ? settings.trace ? 'Rays on' : 'Rays off' : 'Rays unavailable';
+  return mode + graphics[level] + ' · ' + limits.tile + 'px textures · ' + rays;
 }
 
 // --------------------------------------------------------------------- state
@@ -282,19 +332,25 @@ const ui: Ui = new Ui(
   {
     send,
     start,
+    watch: () => { if (!link && !playing) firstLight.open(sky); },
+    skywatch: () => { if (!link && !playing) skywatch.open(); },
+    graphicsStatus,
+    exitLite: lite ? graphicsLink(location.href, false) : undefined,
+    rays: post.hdr,
+    trace: mode => {
+      trace = mode;
+      applyGraphics();
+    },
     preview(el, look) {
       myWick.setElement(el);
       myWick.setLook(look);
       myEl = el;
     },
     resume: () => playing && !ui.panelOpen && !ui.chatOpen && input.grab(),
-    quality: (q) => {
-      autoQ = q === 'auto';
-      setLevel(autoQ ? 'high' : q);
-    },
+    quality: setLevel,
     sens: (v) => {
       input.sens = v;
-      localStorage.setItem('ww.sens', String(v));
+      writeLocal('ww.sens', String(v));
     },
     press: (s, d) => {
       if (!d) return input.unpress(s);
@@ -314,8 +370,9 @@ const ui: Ui = new Ui(
 let camDist = 6.4;
 const input: Input = new Input(canvas, {
   key(code, e) {
+    if (graphicsPaused) return;
     unlock();
-    if (!playing) return;
+    if (!playing || hello?.school) return;
     if (code === 'Escape') return ui.close();
     if (ui.panelOpen) {
       const same = { KeyG: 'guild', Tab: 'people', KeyM: 'map', KeyH: 'help' }[code];
@@ -356,14 +413,35 @@ const input: Input = new Input(canvas, {
         break;
     }
   },
-  busy: () => !playing || !!ui.panelOpen || ui.chatOpen,
+  busy: () => graphicsPaused || !playing || !!hello?.school || !!ui.panelOpen || ui.chatOpen,
   look: () => {},
   zoom: (d) => (camDist = clamp(camDist + d * 0.7, 3.5, 11)),
   lock: (on) => {
-    if (playing) ui.free(!on && !ui.panelOpen && !ui.chatOpen);
+    if (!playing) return;
+    ui.free(!on && !ui.panelOpen && !ui.chatOpen);
+    if (on && !input.locked && !input.touch) ui.toast('Drag to aim. Click to cast.');
   },
 });
 addEventListener('pointerdown', unlock);
+let graphicsPaused = false;
+const paused = document.getElementById('graphics-paused')!;
+paused.querySelector('a')!.href = graphicsLink(location.href, true);
+canvas.addEventListener('webglcontextlost', e => {
+  e.preventDefault();
+  graphicsPaused = true;
+  input.release();
+  paused.hidden = false;
+  captureError(new Error('WebGL context lost'), { surface: 'wickwild', realm: realmName() });
+});
+// Three registers its restoration handler when creating the renderer, before
+// this one. Resume the same run and discard the time spent without a GPU.
+canvas.addEventListener('webglcontextrestored', () => {
+  restoreDetail();
+  applyGraphics();
+  last = performance.now();
+  paused.hidden = true;
+  graphicsPaused = false;
+});
 addEventListener('resize', resize);
 addEventListener('beforeunload', (e) => {
   if (playing && !solo && ui.inCombat()) {
@@ -389,73 +467,78 @@ const saveKey = `ww.save.${realmName()}`;
 interface Save extends Saved { token: string }
 const loadSave = (): Save | null => {
   try {
-    return JSON.parse(localStorage.getItem(saveKey) ?? 'null');
+    return JSON.parse(readLocal(saveKey) ?? 'null');
   } catch {
     return null;
   }
 };
 /** What the title screen offers: the signed-in account's Wick if there is one, else this browser's guest. */
 const titleSave = () => account.titleSave(loadSave());
-let hello: { name: string; el: number; look: Look } | null = null;
+let hello: StartOptions | null = null;
 let retry = 0;
+let retryTimer: ReturnType<typeof setTimeout> | undefined;
 let fatal = '';
 
-async function start(o: { name: string; el: number; look: Look; practice: boolean }) {
+function start(o: StartOptions) {
   unlock();
+  clearTimeout(retryTimer);
+  fatal = '';
   hello = o;
-  solo = o.practice;
+  solo = o.practice || !!o.school;
   link?.close();
-  link = null;
-  // A signed-in player joins with a ticket from their account. It is fetched while the socket opens.
-  const pass = solo ? null : account.pass(loadSave());
-  pass?.catch(() => {});
-  const ev = {
-    open: async () => {
-      let p: account.Pass | null;
-      try {
-        p = await pass;
-      } catch {
-        return noPass();
-      }
-      send({ t: 'hello', v: PROTOCOL, name: o.name, el: o.el, look: o.look, token: solo ? undefined : p ? p.token : loadSave()?.token, ticket: p?.ticket, claim: p?.claim });
+  const guest = solo ? null : loadSave();
+  link = joinWorld(
+    { t: 'hello', v: PROTOCOL, name: o.name, el: o.el, look: o.look, token: guest?.token },
+    solo ? null : account.pass(guest),
+    solo ? ev => practice(ev, o.school ? {
+      banner: o.banner, rush: o.rush, streak: lightGate,
+      cast: () => { input.press(0); input.unpress(0); },
+      exit: () => leave(''),
+    } : undefined) : ev => connect(realmName(), ev),
+    {
+      message: onMessage,
+      snapshot: onSnapshot,
+      closed(reason) {
+        link = null;
+        if (solo) return ui.titleError('The practice world did not load. Check your connection and try again.');
+        if (!playing && reason === 'account') return ui.titleError('Your account could not be reached. Try again, or sign out to play as a guest.');
+        onClosed();
+      },
     },
-    message: onMessage,
-    snapshot: onSnapshot,
-    closed: onClosed,
-  };
-  if (solo) {
-    try {
-      link = await practice(ev);
-    } catch {
-      // The simulation is a separate download, so it can fail on a bad network.
-      ui.titleError('The practice world did not load. Check your connection and try again.');
-    }
-  } else link = connect(realmName(), ev);
-}
-
-/** Signed in, but the account service gave no ticket. Never fall back to joining as someone else. */
-function noPass() {
-  link?.close();
-  if (playing) return onClosed();
-  link = null;
-  ui.titleError('Your account could not be reached. Try again, or sign out to play as a guest.');
+  );
 }
 
 function onClosed() {
-  link = null;
   if (fatal) return leave(fatal);
   if (!playing) return ui.titleError(`Could not reach the world server${SERVER?.includes('localhost') ? '. Is npm run dev:server running?' : '.'} You can still practise alone.`);
   ui.banner('Lost the connection. Finding the way back');
   // Try again at once, then less and less often. The server keeps our place for a while, so a quick return carries on.
   retry = Math.min(8, retry + 1);
-  setTimeout(() => hello && playing && !link && void start({ ...hello, practice: false }), 250 * (retry - 1) ** 1.7 + Math.random() * 300);
+  retryTimer = setTimeout(() => hello && playing && !solo && !link && start(hello), 250 * (retry - 1) ** 1.7 + Math.random() * 300);
 }
 
 function leave(msg: string) {
+  clearTimeout(retryTimer);
+  link?.close();
+  link = null;
   playing = false;
   input.release();
+  const previous = solo ? hello : null;
+  if (previous?.school) {
+    input.pitch = 0.16;
+    if (gate) gate.root.visible = false;
+    sky.phase = 0.74;
+  }
+  hello = null;
+  ui.close();
+  if (ui.chatOpen) ui.closeChat();
+  ui.prog = null;
+  reset();
+  numbers.replaceChildren();
+  floats.length = 0;
+  document.getElementById('touch')!.hidden = true;
   document.getElementById('hud')!.hidden = true;
-  ui.title(titleSave(), msg);
+  ui.title(titleSave(), msg, previous ?? undefined);
 }
 
 function reset() {
@@ -463,7 +546,7 @@ function reset() {
   remotes.clear();
   pred.reset(body.x, body.y, body.z);
   outbox.length = 0;
-  seq = 0;
+  seq = focusSeq = 0;
   playout.reset();
   known = 0;
   rtt = NaN;
@@ -472,6 +555,7 @@ function reset() {
   chanUntil = braceUntil = sparkUntil = 0;
   drag = { until: 0, seq: 0, by: 1 };
   leash = null;
+  duelling = false;
   deadBy = null;
   deadDropped = 0;
   ui.setCombat(0);
@@ -479,7 +563,7 @@ function reset() {
   fx.clearDrops();
 }
 
-function onMessage(m: ServerMsg) {
+function onMessage(m: ServerMsg, accepted: account.Pass | null) {
   switch (m.t) {
     case 'pong': {
       // The quicker of the last few trips is the connection; the rest is this machine being busy.
@@ -495,24 +579,35 @@ function onMessage(m: ServerMsg) {
       retry = 0;
       fatal = '';
       myId = ui.myId = m.id;
+      ui.setRealmFeatures(m.features);
       epochOff = m.epoch - Date.now();
       ui.roster = new Map(m.roster.map((r) => [r.id, r]));
       setBeacons(m.beacons);
       if (m.drops?.length) fx.addDrops(m.drops);
-      if (!solo && !account.joined({ name: ui.roster.get(m.id)!.name, el: hello!.el, look: hello!.look }, saveKey)) {
+      if (!solo && !account.joined({ name: ui.roster.get(m.id)!.name, el: hello!.el, look: hello!.look }, saveKey, accepted)) {
         const old = loadSave();
         const mine = ui.roster.get(m.id)!;
         const token = m.token ?? old?.token;
-        if (token) localStorage.setItem(saveKey, JSON.stringify({ token, name: mine.name, el: hello!.el, look: hello!.look }));
+        if (token && !writeLocal(saveKey, JSON.stringify({ token, name: mine.name, el: hello!.el, look: hello!.look })))
+          ui.toast('Storage unavailable. Your guest save lasts only in this tab.', 'bad');
       }
       ui.banner(null);
       if (!playing) {
         playing = true;
         input.yaw = facing = Math.PI;
-        ui.enter();
-        ui.free(!input.touch);
-        input.grab();
-        if (solo) ui.toast('Practice world. Nothing here is saved.');
+        ui.enter(solo ? () => leave('') : undefined);
+        if (hello?.school) {
+          input.release();
+          input.pitch = 0.07;
+        } else {
+          ui.free(!input.touch);
+          input.grab();
+          if (solo) {
+            const house = FACTIONS.find(f => f.tag === hello?.banner);
+            if (house) send({ t: 'guild', op: 'enlist', id: house.id });
+            ui.toast('Run through the gold hoop to start a timed lap.');
+          }
+        }
       }
       myWick.setLook(hello!.look);
       refreshBanner();
@@ -532,6 +627,10 @@ function onMessage(m: ServerMsg) {
       return;
     case 'roster':
       for (const r of m.add ?? []) {
+        if (r.id === myId && r.tag && !ui.roster.get(myId)?.tag) {
+          sfx('enlist');
+          fx.flourish(myPos, GUILD_COLORS[r.col], true);
+        }
         ui.roster.set(r.id, r);
         remotes.get(r.id)?.wick?.setLook(r.look);
       }
@@ -552,6 +651,11 @@ function onMessage(m: ServerMsg) {
       myWick.setElement(myEl);
       return ui.progress(m.p);
     case 'guild':
+      if (m.g?.drive !== undefined && ui.guild?.id === m.g.id && ui.guild.drive !== undefined
+        && Math.floor(m.g.drive / DRIVE_GOAL) > Math.floor(ui.guild.drive / DRIVE_GOAL)) {
+        sfx('milestone');
+        fx.flourish(myPos, GUILD_COLORS[m.g.col], true);
+      }
       return ui.setGuild(m.g);
     case 'guilds':
       return ui.setGuilds(m.list);
@@ -815,6 +919,17 @@ function onEvent(e: Ev) {
     }
     case 'l':
       return fx.lightning(a);
+    case 'perfect': {
+      const p = posOf(a[0]);
+      if (!p) return;
+      fx.flourish(p, 0x70ffda);
+      if (a[0] === myId) {
+        ui.castPulse(SLOTS);
+        ui.toast('Perfect dodge · Focus refunded' + (a[1] ? ' · +' + a[1] + ' Glow' : ''), 'good');
+        sfx('parry');
+      }
+      return;
+    }
     case 'k': {
       const p = posOf(a[0]);
       const r = remotes.get(a[0]);
@@ -979,7 +1094,8 @@ function decide(c: PredCmd, t: number) {
         // The trip back along a recall was paid for on the way out.
         if (focus < mv.cost && !(mv.kind === 'recall' && t < sparkUntil)) continue;
         c.cast = castOf(slot);
-        const aim = aimFor(flies(mv) ? mv.speed! : 0, mv.gravity ?? 0, mv.kind === 'beam');
+        const aim = hello?.school ? { ay: Math.PI, ap: 0, ad: 8 }
+          : aimFor(flies(mv) ? mv.speed! : 0, mv.gravity ?? 0, mv.kind === 'beam');
         c.ay = (mv.kind === 'dash' && !aimAt) || mv.kind === 'blink' ? along : aim.ay;
         c.ap = aim.ap;
         c.ad = aim.ad;
@@ -1009,9 +1125,10 @@ function sampleStep(stepAt: number) {
     input.took(CAST_DODGE);
     cds.set('dodge', { end: t + DODGE.cd, seq: seq + 1 });
     focus -= DODGE.cost;
+    focusSeq = seq + 1;
     chanUntil = braceUntil = drag.until = 0;
     fx.cast(99, body.x, body.y, body.z, moving ? Math.atan2(c.mx, c.mz) : facing);
-    sfx('jump');
+    sfx('dodge');
     ui.castPulse(SLOTS);
   } else if (c.cast) {
     const slot = slotOf(c.cast);
@@ -1053,8 +1170,12 @@ function sampleStep(stepAt: number) {
   c.seq = ++seq;
   Object.assign(c, quantCmd(c));
   const air = !body.ground;
+  const gliding = body.glide;
+  const fallSpeed = -body.vy;
   pred.commit(c, !isDead());
   if (!air && !body.ground && c.btn & BTN_JUMP) sfx('jump');
+  if (!gliding && body.glide) sfx('glide');
+  if (air && body.ground && !body.swim && fallSpeed > 2) sfx('land');
   outbox.push(c);
   outClock = stepAt;
   outView = playout.rt;
@@ -1089,13 +1210,11 @@ let time = 0;
 let mapIn = 0;
 let pingIn = 0;
 let fps = 60;
-let autoQ = (localStorage.getItem('ww.quality') ?? 'auto') === 'auto';
-let slow = 0;
 let stepDust = 0;
 
 function frame(now: number) {
   requestAnimationFrame(frame);
-  update(now);
+  if (!graphicsPaused) update(now);
 }
 /** Dev only: x, z, height above ground, yaw, pitch, and the character's distance ahead (0 hides it). */
 let devCam: [number, number, number, number, number, number] | null = null;
@@ -1113,6 +1232,7 @@ function devFrame([x, z, up, yaw, pitch, ahead]: NonNullable<typeof devCam>, dt:
 
 const gaze = new THREE.Vector3();
 let readyShown = '';
+let warmedUp = false;
 function update(now: number) {
   const raw = (now - last) / 1000;
   // A timer and an animation frame can report times out of order; never step backwards.
@@ -1122,40 +1242,60 @@ function update(now: number) {
   wind.value = time;
   // Averaged over about half a second whatever the refresh rate.
   if (raw > 0 && raw < 0.5) fps += (1 / Math.max(0.001, raw) - fps) * (1 - Math.exp(-raw * 2.4));
-  tuneQuality(dt);
+  if (selection === 'auto' && !firstLight.active && !document.hidden && warmedUp && auto.sample(raw)) {
+    if (auto.level === level) resize();
+    else {
+      applyGraphics();
+      if (ui.panelOpen === 'help') ui.refreshGraphics();
+    }
+  }
 
-  if (import.meta.env.DEV && devCam) devFrame(devCam, dt);
+  if (skywatch.active) {
+    myWick.root.visible = false;
+    skywatch.frame(dt, camera, sky, myPos);
+  } else if (firstLight.active) firstLight.frame(dt, time, myWick, myPos, camera, sky, fx);
+  else if (import.meta.env.DEV && devCam) devFrame(devCam, dt);
   else if (playing) playFrame(dt, now);
   else titleFrame(dt);
 
+  const run = lanternRun.update(myPos, now / 1000, playing && !hello?.school && !!link && !!me && !isDead() && !duelling);
+  ui.lap(run?.label ?? '');
+  if (run?.hit) {
+    fx.flourish(myPos, 0xffbc45, run.finish);
+    sfx(run.finish ? 'finish' : 'gate');
+  }
+
   const night = sky.night;
   setNight(night);
-  sky.update(playing ? Date.now() + epochOff : null, camera.position, myPos, camera.getWorldDirection(gaze), time);
+  // Hold the sunset while the five lamps are in play.
+  const rush = !!gate?.root.visible;
+  if (rush) sky.phase = 0.811;
+  sky.update(playing && !rush ? Date.now() + epochOff : null, camera.position, myPos, camera.getWorldDirection(gaze), time);
   const left = terrain.update(myPos, camera.position, playing ? 5 : 14);
   far.update(myPos.x, myPos.z, playing ? 1.5 : 10);
   const isReady = left ? '' : '1';
+  // Once loaded, keep adapting even when the player is streaming new chunks.
+  if (!left) warmedUp = true;
   if (isReady !== readyShown) document.body.dataset.ready = readyShown = isReady;
   places.update(myPos.x, myPos.z, time);
   // As many a second at 240 Hz as at 60.
   if (Math.random() < dt * 30) fx.motes(camera.position, night);
   fx.update(dt, myPos);
-  const el = ELEMENTS[myEl];
-  lamp.color.setHex(el.color);
-  lamp.position.set(myPos.x, myPos.y + 2.1, myPos.z);
-  lamp.intensity = lerp(3, 17, night) * (me && me.og > 0 ? 2 : 1) * (deadBy ? 0 : 1);
+  if (skywatch.active) {
+    // With the Wick out of frame, reuse its light under the lantern tree.
+    lamp.color.setHex(0xffa040);
+    lamp.position.set(1.6, HEARTH_Y + 5.6, 2.7);
+    lamp.intensity = sky.night * 29;
+  } else {
+    lamp.color.setHex(ELEMENTS[myEl].color);
+    lamp.position.set(myPos.x, myPos.y + 2.1, myPos.z);
+    lamp.intensity = lerp(3, 17, night) * (me && me.og > 0 ? 2 : 1) * (deadBy ? 0 : 1);
+  }
   tickFloats(dt);
 
   post.render(sky);
-}
-
-function tuneQuality(dt: number) {
-  if (!autoQ || document.hidden || !document.body.dataset.ready) return;
-  slow = fps < 38 ? slow + dt : Math.max(0, slow - dt);
-  if (slow > 4 && level !== 'low') {
-    setLevel(level === 'high' ? 'medium' : 'low');
-    slow = -4;
-    fps = 60;
-  }
+  firstLight.afterRender(canvas);
+  skywatch.afterRender();
 }
 
 function titleFrame(dt: number) {
@@ -1166,8 +1306,14 @@ function titleFrame(dt: number) {
   const wide = innerWidth > 760;
   const sway = Math.sin(time * 0.25) * 0.5;
   myWick.update(dt, { vx: 0, vy: 0, vz: 0, yaw: 0.25 + sway * 0.3, flags: F_GROUND }, time);
-  camera.position.set(wide ? 1.7 + sway : 3.4 + sway * 0.5, y + 1.9, wide ? 22.6 : 23.5);
-  camera.lookAt(wide ? 1.4 : 3.4, y + (wide ? 2.1 : 0.4), 14);
+  if (!wide && !SERVER && innerHeight > innerWidth) {
+    // Portrait has a gap between the title and the element picker for the Wick.
+    camera.position.set(3.4 + sway * 0.5, y + 1.9, 26.6);
+    camera.lookAt(3.4, y - 3.3, 14);
+  } else {
+    camera.position.set(wide ? 1.7 + sway : 3.4 + sway * 0.5, y + 1.9, wide ? 22.6 : 23.5);
+    camera.lookAt(wide ? 1.4 : 3.4, y + (wide ? 2.1 : 0.4), 14);
+  }
 }
 
 const tmp = new THREE.Vector3();
@@ -1207,10 +1353,12 @@ function playFrame(dt: number, now: number) {
   hitStop = Math.max(0, hitStop - dt);
   myWick.update(hitStop > 0 ? dt * 0.1 : dt, motion, time);
   statusFx(myId, live, myPos, dt, 1.9);
+  if (live & F_GLIDE && !(live & F_DEAD) && Math.random() < dt * 22) fx.slipstream(myPos, facing, myEl);
   if (body.ground && Math.hypot(body.vx, body.vz) > 4) {
     stepDust += dt * Math.hypot(body.vx, body.vz);
     if (stepDust > 2.4) {
       stepDust = 0;
+      if (!body.swim && !(live & F_DEAD)) sfx('step');
       fx.steps(myPos.x, myPos.y, myPos.z, myPos.y < 0.3);
     }
   }
@@ -1219,7 +1367,19 @@ function playFrame(dt: number, now: number) {
   const rt = playout.frame(now, dt * 1000);
   for (const r of remotes.values()) drawRemote(r, rt, dt);
 
-  // Camera
+  if (hello?.school) {
+    frameSchool(camera, myPos);
+    myWick.root.visible = true;
+  } else {
+    followCamera(dt);
+    findAim();
+  }
+
+  hud(dt);
+  netStat(dt);
+}
+
+function followCamera(dt: number) {
   const cp = Math.cos(input.pitch);
   fwd.set(Math.sin(input.yaw) * cp, -Math.sin(input.pitch), Math.cos(input.yaw) * cp);
   right.set(-Math.cos(input.yaw), 0, Math.sin(input.yaw));
@@ -1243,10 +1403,6 @@ function playFrame(dt: number, now: number) {
   camera.lookAt(camera.position.x + fwd.x, camera.position.y + fwd.y, camera.position.z + fwd.z);
   camera.updateMatrixWorld();
   myWick.root.visible = curDist > 1.6;
-  findAim();
-
-  hud(dt);
-  netStat(dt);
 }
 let curDist = 6.4;
 
@@ -1348,7 +1504,7 @@ const netEl = document.createElement('div');
 netEl.id = 'netstat';
 netEl.hidden = true;
 document.body.append(netEl);
-let netOn = (localStorage.getItem('ww.net') ?? (new URLSearchParams(location.search).has('net') ? '1' : '0')) === '1';
+let netOn = (readLocal('ww.net') ?? (new URLSearchParams(location.search).has('net') ? '1' : '0')) === '1';
 let rtt = NaN;
 let pongs = 0;
 let statIn = 0;
@@ -1356,7 +1512,7 @@ let statBytes = 0;
 let statAt = 0;
 function showNet(on: boolean) {
   netOn = on;
-  localStorage.setItem('ww.net', on ? '1' : '0');
+  writeLocal('ww.net', on ? '1' : '0');
   statIn = 0;
 }
 function netStat(dt: number) {
@@ -1371,15 +1527,16 @@ function netStat(dt: number) {
   statBytes = total;
   statAt = now;
   const ping = solo ? 'practice' : Number.isNaN(rtt) ? 'ping ...' : `ping ${Math.round(rtt)} ms`;
-  const text = `${ping} · others ${Math.round(playout.delay)} ms behind · ${Math.round(playout.rate)}/s · ${kb.toFixed(1)} kB/s${isClean(shaping) ? '' : ` · pretending ${shaping.lag}/${shaping.jitter}/${shaping.loss}`}`;
+  const text = `${Math.round(fps)} fps · ${graphicsStatus()} · ${ping} · others ${Math.round(playout.delay)} ms behind · ${Math.round(playout.rate)}/s · ${kb.toFixed(1)} kB/s · ${fx.wasm ? 'WASM' : 'JS'} sparks${isClean(shaping) ? '' : ` · pretending ${shaping.lag}/${shaping.jitter}/${shaping.loss}`}`;
   if (netEl.textContent !== text) netEl.textContent = text;
 }
 
 // ----------------------------------------------------------------------- start
 
-const savedQ = localStorage.getItem('ww.quality');
-setLevel(savedQ && savedQ in LEVELS ? savedQ : input.touch ? 'medium' : 'high');
+applyGraphics();
 ui.title(titleSave());
+const watchSky = new URLSearchParams(location.search).get('sky');
+if (watchSky && ['day', 'dusk', 'moon', 'night'].includes(watchSky)) skywatch.open(watchSky);
 // Signing in or out changes what the title screen offers. Mid-join it is left alone; leaving the world redraws it anyway.
 account.init(() => void (playing || link || ui.title(titleSave())));
 requestAnimationFrame(frame);

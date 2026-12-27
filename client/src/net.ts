@@ -1,4 +1,5 @@
 import type { Cmd } from '../../shared/physics.ts';
+import type { ComboSchool, SchoolControls } from './school.ts';
 import { encodeInput, SnapView, Writer, type ClientMsg, type ServerMsg } from '../../shared/protocol.ts';
 import { realmSeed, WorldGen } from '../../shared/world.ts';
 import { CLEAN, conditionsFrom, delayer, isClean } from './netsim.ts';
@@ -29,7 +30,7 @@ export interface LinkEvents {
 
 const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 /** Where the world server lives. Unset in production means practice mode only. */
-export const SERVER: string | null = import.meta.env.VITE_SERVER_URL || (local ? 'ws://localhost:8787' : null);
+export const SERVER: string | null = import.meta.env.MODE === 'solo' ? null : import.meta.env.VITE_SERVER_URL || (local ? 'ws://localhost:8787' : null);
 
 export const realmName = () => {
   const r = (new URLSearchParams(location.search).get('realm') ?? 'main').toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 24);
@@ -109,7 +110,9 @@ export function connect(realm: string, ev: LinkEvents): Link {
 }
 
 /** The same simulation the server runs, hosted in this tab. Nothing is saved. */
-export async function practice(ev: LinkEvents): Promise<Link> {
+export async function practice(ev: LinkEvents, controls?: SchoolControls): Promise<Link> {
+  const course = controls ? await import('./school.ts') : null;
+  let lesson: ComboSchool | undefined;
   const [{ Sim }, { MemoryStore }] = await Promise.all([import('../../server/sim.ts'), import('../../server/store.ts')]);
   const sim = new Sim(new WorldGen(realmSeed(realmName())), new MemoryStore(), 'practice');
   const view = new SnapView();
@@ -118,7 +121,14 @@ export async function practice(ev: LinkEvents): Promise<Link> {
     // Same bytes and same reader as the real thing, so practice exercises the wire format too.
     send: (d) => queueMicrotask(() => {
       if (!open) return;
-      if (typeof d === 'string') ev.message(JSON.parse(d));
+      if (typeof d === 'string') {
+        const message: ServerMsg = JSON.parse(d);
+        if (message.t === 'welcome' && course && controls && session.player)
+          lesson = new course.ComboSchool(sim, session.player, controls);
+        if (message.t === 'e' && lesson)
+          for (const event of message.e) if (event[0] === 'r') lesson.reaction(event[1], event[2]);
+        ev.message(message);
+      }
       else if (view.read(d)) ev.snapshot(view, performance.now());
     }),
     close: () => {},
@@ -129,6 +139,7 @@ export async function practice(ev: LinkEvents): Promise<Link> {
     const dt = Math.min(0.1, (now - last) / 1000);
     last = now;
     if (dt > 0) sim.tick(dt);
+    lesson?.update();
   }, 1000 / 30);
   // A real task, not a microtask: the caller must hold the link before it says
   // hello, and microtasks queued here run before its await resumes.
@@ -139,6 +150,7 @@ export async function practice(ev: LinkEvents): Promise<Link> {
     busy: () => false,
     close: () => {
       open = false;
+      lesson?.close();
       clearTimeout(opening);
       clearInterval(timer);
       sim.disconnect(session);

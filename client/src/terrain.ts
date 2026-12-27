@@ -262,6 +262,7 @@ export class Terrain {
   private treeFar = TREES.map((p, i) => build(p, i + 3, 0.12));
   private grass: Grass;
   private centre = [Infinity, Infinity];
+  private trim = false;
   private smallGeo = SMALL.map((p, i) => build(p, i + 30));
   private rockGeo = ROCK.map((c, i) => build([{ g: ico(1, 1), c: c.getHex(), s: [1.15, 0.95, 1], j: 0.45, p: [0, 0.3, 0], m: 'rock' }], i + 60));
 
@@ -273,30 +274,45 @@ export class Terrain {
   }
 
   setQuality(q: Quality) {
+    // Ground LOD depends only on distance. Keep the overlapping chunks and
+    // let the next update trim the outer ring around the current player.
+    this.trim ||= q.view < this.q.view;
     this.q = q;
-    for (const c of this.chunks.values()) this.drop(c);
-    this.chunks.clear();
     this.centre = [Infinity, Infinity];
     this.grass.setQuality(q.grass);
   }
 
   dispose() {
-    this.setQuality(this.q);
+    for (const c of this.chunks.values()) this.drop(c);
+    this.chunks.clear();
+    for (const geo of [...this.treeGeo, ...this.treeFar, ...this.smallGeo, ...this.rockGeo]) geo.dispose();
+    this.groundMat.dispose();
+    this.propMat.dispose();
+    this.grass.dispose();
     this.root.removeFromParent();
   }
 
-  /** Builds what is missing around the camera, spending at most `budget` ms. Returns how much is left to do. */
+  /** Grass and ground share a deadline. Finish each piece we start, then return how much is left. */
   update(feet: THREE.Vector3, camera: THREE.Vector3, budget: number): number {
+    const deadline = performance.now() + budget;
     const { x, z } = feet;
     const planted = this.grass.update(feet, camera, budget * 0.5);
     const pcx = Math.floor(x / CHUNK);
     const pcz = Math.floor(z / CHUNK);
     const R = this.q.view;
-    for (const [k, c] of this.chunks)
-      if (Math.max(Math.abs(c.cx - pcx), Math.abs(c.cz - pcz)) > R + 1) {
+    const propRange = Math.min(R, 6);
+    for (const [k, c] of this.chunks) {
+      const dx = c.cx - pcx, dz = c.cz - pcz;
+      // Keep a margin while walking, but shed excess geometry on a downgrade.
+      const d = this.trim ? Math.hypot(dx, dz) : Math.max(Math.abs(dx), Math.abs(dz));
+      if (d > R + (this.trim ? 0.5 : 1)) {
         this.drop(c);
         this.chunks.delete(k);
+      } else if (this.trim && d >= propRange) {
+        this.dropProps(c);
       }
+    }
+    this.trim = false;
     const todo: { c: Chunk; d: number; what: number }[] = [];
     for (let i = -R; i <= R; i++)
       for (let j = -R; j <= R; j++) {
@@ -309,16 +325,15 @@ export class Terrain {
         if (!c) this.chunks.set(key, (c = { cx, cz, lod: 0, mesh: null, water: null, props: null }));
         const lod = d < 3.6 ? 1 : 2;
         if (!c.mesh || (c.lod > lod)) todo.push({ c, d, what: lod });
-        if (!c.props && d < Math.min(R, 6)) todo.push({ c, d: d + 1.5, what: 10 });
+        if (!c.props && d < propRange) todo.push({ c, d: d + 1.5, what: 10 });
       }
     todo.sort((a, b) => a.d - b.d);
-    const t0 = performance.now();
     let done = 0;
     for (const t of todo) {
+      if (performance.now() >= deadline) break;
       if (t.what === 10) this.addProps(t.c);
       else this.addGround(t.c, t.what);
       done++;
-      if (performance.now() - t0 > budget) break;
     }
     if (Math.hypot(x - this.centre[0], z - this.centre[1]) > 8) {
       this.centre = [x, z];
@@ -333,10 +348,15 @@ export class Terrain {
       this.root.remove(m);
       m.geometry.dispose();
     }
+    this.dropProps(c);
+  }
+
+  private dropProps(c: Chunk) {
     for (const p of c.props ?? []) {
       this.root.remove(p);
       p.dispose();
     }
+    c.props = null;
   }
 
   /** Swap trees between full foliage and the light version by distance. */

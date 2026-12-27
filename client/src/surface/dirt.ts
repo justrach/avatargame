@@ -169,7 +169,7 @@ const dirt: Surface = {
   cavity: 0.6,
   paint(f) {
     const n = f.size;
-    const { h, tone } = f;
+    const { h, tone, tint } = f;
     // where the stones gather: long loose heaps, evenly spread. Above zero is a drift, below is bare packed earth
     const heaps = scatter(11, 3, 0.9).map((s) => ({ u: s.u, v: s.v, r: 0.07 + 0.055 * s.a, x: Math.cos(s.b * TAU), y: Math.sin(s.b * TAU) }));
     const drift = coarse((u, v) => {
@@ -245,6 +245,33 @@ const dirt: Surface = {
         const lip = smooth(0.85, 1.05, d) * smooth(1.35, 1.05, d) * smooth(0.5, -0.4, t);
         h[i] += lip * 0.05 - dig * (scuff ? 0.1 : 0.16);
         tone[i] += dig * (scuff ? 0.09 : -0.07);
+      });
+    }
+
+    // Wind presses fallen leaves into damp earth. The lip on each side,
+    // curled tip and ridged midrib follow the same bend. Scattered gravel
+    // painted afterwards buries parts of the print.
+    for (const s of scatter(71, 8)) {
+      if (s.a < 0.57 || drift(s.u, s.v) > 0.22) continue;
+      const a = TAU * s.b;
+      const ct = Math.cos(a);
+      const st = Math.sin(a);
+      const radius = 0.018 + (s.a - 0.57) * 0.042;
+      const px = 0.8 / (n * radius);
+      const bend = (s.b - 0.5) * 0.5;
+      around(n, s.u, s.v, 1.25 * radius + 1 / n, (i, dx, dy) => {
+        const x = (dx * ct + dy * st) / radius;
+        const y = (dy * ct - dx * st) / radius + bend * x * x;
+        const edge = Math.abs(y) - (1 - x * x) * (0.32 - 0.11 * x);
+        const d = Math.max(edge, Math.abs(x) - 1);
+        if (d > 0.16 + px) return;
+        const inside = smooth(px, -px, d);
+        const lip = smooth(0.1 + px, 0, Math.abs(d - 0.065));
+        const rib = smooth(0.05 + px, 0, Math.abs(y)) * inside;
+        const strength = smooth(0.1, 0.29, h[i]);
+        h[i] += (0.065 * lip + 0.08 * rib - 0.12 * inside) * strength;
+        tone[i] += (0.05 * lip + 0.12 * rib - 0.14 * inside) * strength;
+        tint[i] = 0.42 * (inside - rib) * strength;
       });
     }
 

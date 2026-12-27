@@ -1,3 +1,4 @@
+import { writeLocal } from './storage.ts';
 import type { Cloud } from './account-cloud.ts';
 import { h } from './dom.ts';
 import { realmName, SERVER } from './net.ts';
@@ -42,7 +43,6 @@ let guest: GuestSave | null = null;
 /** The player was shown the offer to move their guest in, and has not turned it down. */
 let offered = false;
 let declined = false;
-let lastPass: Pass | null = null;
 /** What the title form was last built from. */
 let shown = '';
 let busy = false;
@@ -177,7 +177,6 @@ export function titleSave(g: GuestSave | null): Saved | null {
  * Called when play is pressed and on every reconnect, since a ticket works once.
  */
 export async function pass(g: GuestSave | null): Promise<Pass | null> {
-  lastPass = null;
   // Only someone who may be signed in waits for the first look at the session. A guest never does.
   if (state.k === 'wait' && maybeSignedIn()) await settled;
   if (state.k !== 'in' || !cloud) return null;
@@ -186,18 +185,17 @@ export async function pass(g: GuestSave | null): Promise<Pass | null> {
   if (!state.wick && g && !offered && !declined) return null;
   const ticket = await within(8000, cloud.ticket(realmName()));
   const claim = !state.wick && g !== null && offered;
-  lastPass = claim ? { ticket, claim, token: g.token } : { ticket };
-  return lastPass;
+  return claim ? { ticket, claim, token: g.token } : { ticket };
 }
 
 /**
  * The world server let us in. Returns true if that was as an account, in which case the
  * caller must not store a guest key for this character.
  */
-export function joined(wick: Saved, guestKey: string): boolean {
-  if (!lastPass || state.k !== 'in') return false;
+export function joined(wick: Saved, guestKey: string, accepted: Pass | null): boolean {
+  if (!accepted || state.k !== 'in') return false;
   // A moved guest's key is dead now. Dropping it stops the title screen offering it again.
-  if (lastPass.claim) localStorage.removeItem(guestKey);
+  if (accepted.claim) writeLocal(guestKey, null);
   state = { ...state, wick: { name: wick.name, el: wick.el, look: wick.look } };
   return true;
 }

@@ -3,6 +3,7 @@
 // at each end. The grain is drawn as the growth rings of a log cut lengthways,
 // so it arches down the middle of a board and runs straight along its edges.
 import { type Field, type Surface, clamp, hash, mix, mod, pnoise, sat, smooth } from './kit.ts';
+import { spark } from './spark.ts';
 
 const CM = 120; // everything below is in centimetres; one repeat is 120 of them
 const WIDTH = [16, 12.5, 18.5, 14, 19, 13, 15, 12];
@@ -186,6 +187,17 @@ function paint(f: Field) {
       let t = (0.5 + b.shade + b.fade * (yb / b.len - 0.5) + 0.05 * (smooth(0, 4, d) - 0.7) + (b.adze ? 0.06 : 0.03) * cut + 0.1 * worn) * (1 + 0.42 * ti);
       let hh = (b.lift + 0.05 * cut) * (0.42 + 0.58 * bevel);
 
+      // The sawmill burns the Hearth mark into a few wide boards after
+      // planing. The hot iron leaves a pale raised lip around the scorch.
+      if (half > 7.4 && Math.abs(yb - 10) < 5 && Math.abs(xc) < 5) {
+        const mark = spark(xc / 3.65, (yb - 10 + 0.12 * xc) / 4.1) * 3.8;
+        const char = smooth(aa, -aa, mark);
+        const lip = smooth(0.52 + aa, 0.1, mark) * (1 - char);
+        hh += 0.046 * lip - 0.155 * char;
+        t += 0.06 * lip - 0.28 * char;
+        ti *= 1 - 0.8 * char;
+      }
+
       let crack = 0;
       for (let q = 0; q < b.splits.length; q += 4) {
         const yy = b.splits[q] ? yt : yb;
@@ -209,8 +221,9 @@ function paint(f: Field) {
         iron = 1 - smooth(1 - aa, 1 + aa, dn);
         const dent = 1 - smooth(1, 1.9, dn);
         const lit = sat(0.5 + (ny - nx) * 0.5);
-        t = mix(t - 0.1 * dent, 0.17 + 0.3 * lit * lit, iron);
-        hh = mix(hh * (1 - 0.14 * dent), hh * (0.92 + 0.1 * (1 - dn * dn)), iron);
+        const bevel = smooth(0.36 + aa, 0, Math.abs(dn - 0.78));
+        t = mix(t - 0.1 * dent, 0.18 + lit * lit * (0.25 + 0.36 * bevel), iron);
+        hh = mix(hh * (1 - 0.14 * dent), hh * (0.92 + 0.1 * (1 - dn * dn) + 0.048 * bevel), iron);
         ti = mix(ti + 0.3 * dent, 1, iron);
       }
 
@@ -250,7 +263,13 @@ function paint(f: Field) {
         // broad bands and fine streaks that follow the same flow
         const streak = drift(803 + id, 0, g * 3.7) - 0.5 + 1.3 * (drift(804 + id, 0, g * 0.9 + 0.3) - 0.5);
         let t = tone[i] + (0.07 * streak * smooth(0.03, 0.12, slope) + 0.06 * pale) * w;
-        let hh = h[i];
+        // Pores follow the growth rings, thinning into broken lines as
+        // the grain tightens. Fade strokes narrower than two texels.
+        const fibre = Math.abs(off) - wide;
+        const pore = (smooth(0.34, 0, Math.abs(fibre - 0.28)) - smooth(0.32, 0, Math.abs(fibre - 0.63)))
+          * smooth(2, 4, 0.9 / px) * press[i] * w;
+        t += 0.036 * pore;
+        let hh = h[i] + 0.019 * pore;
         const rho = knot[i];
         if (rho < 1.6) {
           const body = 1 - smooth(0.88, 1.12, rho);

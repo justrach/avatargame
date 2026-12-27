@@ -7,6 +7,8 @@ import type { DropView } from '../../shared/protocol.ts';
 import type { WorldGen } from '../../shared/world.ts';
 import { surfaced } from './detail.ts';
 import { box, build, cone, cyl, dode, ico } from './geo.ts';
+import { SparkPool } from './sparks.ts';
+import initSparks from './sparks.wasm?init';
 import { LAYER } from './surface/index.ts';
 
 const V = THREE.Vector3;
@@ -31,33 +33,17 @@ interface Burst {
   to?: number;
   gravity?: number;
   drag?: number;
+  curl?: number; // horizontal turn rate, radians per second
 }
 
 /** A fixed pool of point sprites, simulated on the CPU. */
-class Particles {
-  private n: number;
+class Particles extends SparkPool {
   private i = 0;
-  private pos: Float32Array;
-  private vel: Float32Array;
-  private a: Float32Array; // life left, life total, size, gravity
-  private c0: Float32Array;
-  private c1: Float32Array;
-  private drag: Float32Array;
-  private col: Float32Array;
-  private size: Float32Array;
   private geo = new THREE.BufferGeometry();
   readonly points: THREE.Points;
 
   constructor(n: number, additive: boolean, scale: { value: number }) {
-    this.n = n;
-    this.pos = new Float32Array(n * 3);
-    this.vel = new Float32Array(n * 3);
-    this.a = new Float32Array(n * 4);
-    this.c0 = new Float32Array(n * 3);
-    this.c1 = new Float32Array(n * 3);
-    this.drag = new Float32Array(n);
-    this.col = new Float32Array(n * 4);
-    this.size = new Float32Array(n);
+    super(n, initSparks);
     this.geo.setAttribute('position', new THREE.BufferAttribute(this.pos, 3).setUsage(THREE.DynamicDrawUsage));
     this.geo.setAttribute('pc', new THREE.BufferAttribute(this.col, 4).setUsage(THREE.DynamicDrawUsage));
     this.geo.setAttribute('ps', new THREE.BufferAttribute(this.size, 1).setUsage(THREE.DynamicDrawUsage));
@@ -93,32 +79,14 @@ class Particles {
       const life = (b.life ?? 0.6) * (0.6 + Math.random() * 0.6);
       this.a.set([life, life, (b.size ?? 0.25) * (0.6 + Math.random() * 0.8), b.gravity ?? 0], i * 4);
       this.drag[i] = b.drag ?? 1.5;
+      this.curl[i] = b.curl ?? 0;
       c.toArray(this.c0, i * 3);
       t.toArray(this.c1, i * 3);
     }
   }
 
   update(dt: number) {
-    const { pos, vel, a, c0, c1, col, size } = this;
-    for (let i = 0; i < this.n; i++) {
-      const l = a[i * 4];
-      if (l <= 0) {
-        if (size[i]) size[i] = 0;
-        continue;
-      }
-      a[i * 4] = l - dt;
-      const d = Math.max(0, 1 - this.drag[i] * dt);
-      vel[i * 3] *= d;
-      vel[i * 3 + 1] = vel[i * 3 + 1] * d - a[i * 4 + 3] * dt;
-      vel[i * 3 + 2] *= d;
-      pos[i * 3] += vel[i * 3] * dt;
-      pos[i * 3 + 1] += vel[i * 3 + 1] * dt;
-      pos[i * 3 + 2] += vel[i * 3 + 2] * dt;
-      const t = 1 - Math.max(0, l - dt) / a[i * 4 + 1];
-      for (let k = 0; k < 3; k++) col[i * 4 + k] = c0[i * 3 + k] + (c1[i * 3 + k] - c0[i * 3 + k]) * t;
-      col[i * 4 + 3] = Math.min(1, (1 - t) * 2.2);
-      size[i] = l - dt <= 0 ? 0 : a[i * 4 + 2] * (1 - t * 0.6);
-    }
+    this.step(dt);
     for (const k of ['position', 'pc', 'ps']) this.geo.attributes[k].needsUpdate = true;
   }
 }
@@ -242,6 +210,9 @@ export class Fx {
   private gen: WorldGen;
   private glow: Particles;
   private dust: Particles;
+  get wasm() {
+    return this.glow.accelerated && this.dust.accelerated;
+  }
   readonly scale = { value: 600 };
   private timed: Timed[] = [];
   private bullets = new Map<number, Bullet>();
@@ -928,6 +899,33 @@ export class Fx {
 
   heal(x: number, y: number, z: number) {
     this.glow.emit({ n: 5, x, y: y + 0.6, z, spread: 0.5, up: 3, life: 0.8, size: 0.2, color: 0xa8ffe0, to: 0x2f9fd0, gravity: -2 });
+  }
+
+  /** Twin spirals unroll around the Wick on a perfect dodge or a gate crossing. */
+  flourish(p: THREE.Vector3, tint: number, finish = false) {
+    const { x, y, z } = p;
+    const radius = finish ? 3.6 : 1.65;
+    this.ringBurst(x, y, z, radius, tint, 0.32);
+    this.light(x, y + 1.1, z, tint, finish ? 72 : 28, 0.36);
+    for (const sign of [-1, 1]) {
+      this.glow.emit({
+        n: finish ? 52 : 18, x, y: y + 0.75, z, spread: 0.32,
+        vx: sign * radius * 3, speed: radius * 1.4, up: finish ? 8 : 3.5, curl: sign * 6, drag: 0.8,
+        life: finish ? 1.25 : 0.68, size: 0.16, color: 0xfff5c6, to: tint,
+      });
+    }
+  }
+
+  /** Spark trails peel away from either side of a glide. */
+  slipstream(p: THREE.Vector3, yaw: number, el: number) {
+    const dx = Math.cos(yaw), dz = -Math.sin(yaw);
+    for (const side of [-1, 1]) {
+      this.glow.emit({
+        n: 1, x: p.x + side * dx * 0.68, y: p.y + 1.1, z: p.z + side * dz * 0.68,
+        vx: side * dx * 2, vy: -0.8, vz: side * dz * 2, curl: -side * 5,
+        life: 0.42, size: 0.14, color: ELEMENTS[el].pale, to: ELEMENTS[el].color,
+      });
+    }
   }
 
   /** A light going out: used for every death. */

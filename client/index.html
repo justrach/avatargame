@@ -4,12 +4,21 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
     <title>Wickwild</title>
-    <meta name="description" content="A multiplayer elemental brawler in an endless generated wild. Master five elements, found a guild, hold the beacons." />
+    <meta name="description" content="Master five combos in Spark Rush, fly a faction banner or race your own firefly around the Hearth." />
+    <meta property="og:title" content="Wickwild · Can you light all five lanterns?" />
+    <meta property="og:image" content="https://wickwild-play.rachpradhan.workers.dev/spark-rush.jpg" />
     <meta name="theme-color" content="#171228" />
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
   </head>
   <body>
     <canvas id="view" aria-label="Game view"></canvas>
+    <div id="graphics-paused" role="alert" hidden>
+      <div>
+        <strong>Restoring the view…</strong>
+        <p>The browser interrupted 3D graphics. Your view will return when it reconnects.</p>
+        <a href="?lite=1">Restart in Lite mode</a>
+      </div>
+    </div>
     <div id="numbers" aria-hidden="true"></div>
     <div id="hud" hidden></div>
     <div id="touch" hidden>
@@ -17,7 +26,13 @@
       <div id="tpad"><button id="tjump">Jump</button></div>
     </div>
     <div id="panel" hidden></div>
-    <div id="title"></div>
+    <div id="title">
+      <div id="boot">
+        <h1>Wickwild</h1>
+        <p id="boot-status" role="status">Lighting the Hearth…</p>
+        <a href="">Retry</a> · <a href="https://wickwild-first-light.rachpradhan.workers.dev/">Watch First Light</a>
+      </div>
+    </div>
     <noscript>Wickwild needs JavaScript and WebGL.</noscript>
     <script type="module" src="/src/main.ts"></script>
   </body>

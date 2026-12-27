@@ -1,9 +1,17 @@
-import { CAST_DODGE, CAST_ULT, ELEMENTS, MOVES, SLOT_LEVELS, SLOTS, type MoveKind } from '../../shared/moves.ts';
+import { graphics, preset as loadPreset, tracing, traceMode, type Trace } from './graphics.ts';
+import { readLocal, writeLocal } from './storage.ts';
+import { CAST_DODGE, CAST_ULT, DODGE, ELEMENTS, MOVES, SLOT_LEVELS, SLOTS, type MoveKind } from '../../shared/moves.ts';
 import {
-  CLOAKS, GUILD_COLORS, HATS, type ClientMsg, type GuildSummary, type GuildView, type Look, type MeState, type Progress, type RosterEntry,
+  CLOAKS, GUILD_COLORS, HATS, type ClientMsg, type GuildSummary, type GuildView, type Look, type MeState, type Progress, type RealmFeatures, type RosterEntry,
 } from '../../shared/protocol.ts';
-import { getVolume, setVolume, sfx } from './audio.ts';
+import { getVolume, setVolume, getSfxVolume, setSfxVolume, sfx } from './audio.ts';
 import { css, EL_ICON, h, icon, type Child } from './dom.ts';
+import { FACTIONS, factionFor } from '../../shared/factions.ts';
+import { RUSH_SECONDS, rushBest, rushCourse } from './rush.ts';
+import { readRally, rallyTime, rushDay, type Banner } from '../../shared/rally.ts';
+import { banner, crest, factionBadge, factionHeader, lanternDrive, recruitment } from './factions.ts';
+import { reviewRally } from './share.ts';
+import './welcome.css';
 import { realmName, SERVER } from './net.ts';
 
 // All DOM lives here. Anything typed by a player goes through textContent.
@@ -33,10 +41,18 @@ const GLOW_ICON = 'M12 1l2.500 7H22l-6 4.500L18.500 20 12 15.500 5.500 20 8 12.5
 
 const $ = (id: string) => document.getElementById(id)!;
 
+export interface StartOptions { name: string; el: number; look: Look; practice: boolean; school?: boolean; rush?: string; banner?: Banner }
+
 export interface UiHooks {
   send(m: ClientMsg): void;
-  start(o: { name: string; el: number; look: Look; practice: boolean }): void;
+  start(o: StartOptions): void;
   preview(el: number, look: Look): void;
+  watch(): void;
+  skywatch(): void;
+  graphicsStatus(): string;
+  exitLite?: string;
+  rays: boolean;
+  trace(mode: Trace): void;
   resume(): void;
   quality(q: string): void;
   sens(v: number): void;
@@ -69,6 +85,8 @@ export class Ui {
   prog: Progress | null = null;
   guild: GuildView | null = null;
   private guilds: GuildSummary[] = [];
+  private features?: RealmFeatures;
+  private guildMark = h('div', { hidden: true });
   private top: { name: string; lvl: number; kills: number; wins: number; tag: string }[] = [];
   muted = new Set<string>();
   mapCanvas: HTMLCanvasElement | null = null;
@@ -93,6 +111,7 @@ export class Ui {
   private glowCover = h('i');
   private feed = h('div', { class: 'feed' });
   private toasts = h('div', { class: 'top' });
+  private lapEl = h('div', { class: 'lap', hidden: true });
   private boss = h('div', { class: 'boss', hidden: true });
   private bossName = h('b');
   private bossBar = h('i');
@@ -104,6 +123,7 @@ export class Ui {
   private downEl = h('div', { class: 'down', hidden: true });
   private netEl = h('div', { class: 'net', hidden: true });
   private freeEl = h('div', { class: 'free', hidden: true }, 'Click to take control');
+  private menu = h('nav', { class: 'tmenu', 'aria-label': 'Game menu' });
   private hurtEl = h('div', { class: 'hurt' });
   private cross = h('div', { class: 'cross' }, h('i'));
   private chatBox!: HTMLElement;
@@ -112,9 +132,11 @@ export class Ui {
   private chatInput = h('input', { class: 'field', maxlength: 160, 'aria-label': 'Message', autocomplete: 'off' });
   private chatCh = h('button', { class: 'ch', type: 'button' }, 'All');
   private ch: 'all' | 'guild' = 'all';
-  private promptKey = '';
+  private promptKey: string | Ui['ask'] = '';
   private ask: { kind: 'duel' | 'guild'; id: number | string; until: number; text: string } | null = null;
-  private quality = localStorage.getItem('ww.quality') ?? 'auto';
+  private quality = loadPreset(readLocal('ww.quality'));
+  private trace = traceMode(readLocal('ww.trace'));
+  private renderMode = h('p', { class: 'render-mode' });
 
   constructor(hooks: UiHooks, touch: boolean) {
     this.hooks = hooks;
@@ -128,13 +150,27 @@ export class Ui {
 
   // ------------------------------------------------------------------ title
 
-  title(saved: Saved | null, msg = '') {
+  private changeQuality(q: string) {
+    this.quality = loadPreset(q);
+    writeLocal('ww.quality', q);
+    this.hooks.quality(q);
+  }
+
+  title(saved: Saved | null, msg = '', previous?: { el: number; look: Look; banner?: Banner }) {
     const root = $('title');
+    const online = SERVER !== null;
+    const quick = !online && !saved;
+    const invite = readRally(location.search);
+    let flag = quick ? (previous ? previous.banner : invite.banner) : undefined;
+    const draft = previous ? document.querySelector<HTMLInputElement>('#title #name')?.value : '';
     root.hidden = false;
-    let el = saved?.el ?? Math.floor(Math.random() * 5);
-    const look: Look = saved?.look ? { ...saved.look } : { c: Math.floor(Math.random() * CLOAKS.length), h: Math.floor(Math.random() * HATS) };
+    let el = saved?.el ?? previous?.el ?? (quick ? 1 : Math.floor(Math.random() * 5));
+    const outfit = previous?.look ?? saved?.look;
+    const look: Look = outfit ? { ...outfit } : quick ? { c: 7, h: 1 }
+      : { c: Math.floor(Math.random() * CLOAKS.length), h: Math.floor(Math.random() * HATS) };
     const err = h('p', { class: 'msg', role: 'alert', hidden: !msg }, msg);
     const name = h('input', { class: 'field', id: 'name', maxlength: 16, placeholder: 'What do they call you?', autocomplete: 'off', spellcheck: 'false' });
+    name.value = draft ?? '';
     const blurb = h('p', { class: 'blurb' });
     const seals = ELEMENTS.map((e, i) => {
       const b = h('button', { class: 'seal', type: 'button', c: css(e.color), 'aria-label': e.name, onclick: () => pick(i) }, icon(EL_ICON[i]));
@@ -153,8 +189,9 @@ export class Ui {
       sws.forEach((s, k) => s.setAttribute('aria-pressed', String(k === look.c)));
       this.hooks.preview(el, look);
     };
-    const go = (practice: boolean) => {
-      const n = saved?.name ?? name.value.trim();
+    const go = (practice: boolean, school = false, rush?: string) => {
+      if (play.disabled) return;
+      const n = school ? 'Apprentice' : saved?.name ?? (name.value.trim() || (quick ? 'Firefly' : ''));
       if (n.length < 2) {
         this.titleError('Pick a name first, at least two letters.');
         name.focus();
@@ -162,10 +199,17 @@ export class Ui {
       }
       play.disabled = true;
       play.textContent = 'Lighting the lamp';
-      this.hooks.start({ name: n, el, look, practice });
+      this.hooks.start({ name: n, el, look, practice, school, rush, banner: flag });
     };
-    const online = SERVER !== null;
     const play = h('button', { class: 'btn hot', type: 'submit' }, online ? (saved ? 'Continue' : 'Enter the wild') : 'Play solo');
+    const today = rushDay();
+    const course = rushCourse(invite.rush ?? today);
+    const best = rushBest(course.day);
+    const target = invite.score ? 'Beat ' + invite.score : best ? 'Best ' + best : RUSH_SECONDS + ' sec';
+    const rush = h('button', { class: 'btn rush-btn', type: 'button', onclick: () => go(true, true, course.day) },
+      h('i', { class: 'moon phase-' + course.phase, 'aria-hidden': true }),
+      h('span', {}, h('b', {}, 'Spark Rush'), h('small', {}, course.label)),
+      h('span', {}, target, h('small', {}, course.day === today ? 'Daily challenge' : course.day)));
     const realm = h('input', { value: realmName(), maxlength: 24, 'aria-label': 'Realm name', spellcheck: 'false' });
     realm.addEventListener('change', () => {
       const r = realm.value.toLowerCase().replace(/[^a-z0-9-]/g, '');
@@ -175,13 +219,14 @@ export class Ui {
     let sure = false;
     const fresh = h('button', { class: 'btn quiet', type: 'button', onclick: () => {
       if (sure) {
-        localStorage.removeItem(`ww.save.${realmName()}`);
+        writeLocal(`ww.save.${realmName()}`, null);
         return this.title(null);
       }
       sure = true;
       fresh.textContent = `Lose ${saved!.name} for good?`;
     } }, 'Start as someone new');
     const form = h('form', { class: saved ? 'sheet' : 'sheet new', onsubmit: (e: Event) => { e.preventDefault(); go(!online); } },
+      !quick && rush,
       h('div', {},
         saved
           ? h('div', { class: 'row' }, h('div', { class: 'lab' }, `Welcome back, ${saved.name}`))
@@ -192,21 +237,65 @@ export class Ui {
         h('div', { class: 'looks' }, ...sws, h('button', { class: 'btn small', type: 'button', onclick: () => dress({ h: (look.h + 1) % HATS }) }, 'Next cap')),
         h('div', { class: 'go' }, play),
         err,
-        h('div', { class: 'go', style: 'margin-top:8px' },
+        h('div', { class: 'go', style: 'margin-top:8px;flex-wrap:wrap;row-gap:0' },
+          h('button', { class: 'btn quiet', type: 'button', onclick: () => go(true, true) }, 'Combo School'),
           online && h('button', { class: 'btn quiet', type: 'button', onclick: () => go(true) }, 'Practise alone'),
           saved && !saved.cloud && fresh)),
     );
+    const preset = h('select', { 'aria-label': 'Graphics quality' },
+      ...Object.entries(graphics).map(([value, label]) => h('option', { value, selected: value === this.quality }, label)));
+    preset.onchange = () => this.changeQuality(preset.value);
+    if (quick) {
+      name.placeholder = 'Firefly';
+      const headline = h('span');
+      const hint = h('span');
+      const choices: HTMLButtonElement[] = FACTIONS.map(f => h('button', {
+        ...banner(f.col, f), type: 'button', 'aria-label': f.name, title: f.doctrine,
+        onclick: () => { flag = flag === f.tag ? undefined : f.tag; showFlag(); sfx('click'); },
+      }, crest(f), f.name));
+      function showFlag() {
+        const house = FACTIONS.find(f => f.tag === flag);
+        choices.forEach((button, i) => button.setAttribute('aria-pressed', String(FACTIONS[i].tag === flag)));
+        headline.textContent = house?.name ?? 'Choose a banner';
+        hint.textContent = house?.doctrine ?? 'Optional · Tap a crest to join for this run.';
+      }
+      showFlag();
+      const customize = h('details', { class: 'customize' },
+        h('summary', {}, 'Customise your Wick'),
+        h('div', { class: 'row' }, h('label', { for: 'name' }, 'Name'), name),
+        h('div', { class: 'lab' }, 'Cloak and cap'), h('div', { class: 'looks' }, ...sws,
+          h('button', { class: 'btn small', type: 'button', onclick: () => dress({ h: (look.h + 1) % HATS }) }, 'Next cap')));
+      const school = h('button', { class: 'btn class-btn', type: 'button', onclick: () => go(true, true) },
+        h('b', {}, 'Combo School'), h('small', {}, invite.challenge ? 'Beat ' + rallyTime(invite.challenge) : 'Learn 5 combos'));
+      form.className = 'sheet quick';
+      form.replaceChildren(rush, h('div', { class: 'pick-start' },
+        h('div', { class: 'lab' }, 'First element'), h('div', { class: 'seals' }, ...seals), blurb, customize),
+        h('div', { class: 'pick-team' }, h('div', { class: 'lab' }, headline),
+          h('div', { class: 'flags' }, ...choices), h('div', { class: 'goal' }, hint),
+          h('div', { class: 'start-actions' }, play, school), err));
+    }
     root.replaceChildren(h('div', { class: 'card' },
       h('h1', {}, 'Wickwild'),
-      h('p', { class: 'lede' }, 'Carry a light into an endless wild. Master five elements, found a guild, and settle it in the Ring.'),
+      h('p', { class: 'lede' }, quick
+        ? (invite.rush ? 'Chain the glowing elements. You have 45 seconds.'
+          : invite.challenge ? 'Five stars in under ' + rallyTime(invite.challenge) + '. Ready for Combo School?' : 'Pick a power. Chase the gold rings. Bring the light home.')
+        : 'Carry a light into an endless wild. Master five elements, found a guild, and settle it in the Ring.'),
       form,
       this.mapDoor(() => name.value.trim() || saved?.name || '', () => el),
       this.hooks.account,
-      h('div', { class: 'foot' }, online ? 'Realm' : 'No world server is set up yet, so this is a solo world.', online && realm, online && h('span', {}, 'Share a name for a private world.')),
+      h('div', { class: 'foot' }, online ? 'Realm' : 'Solo preview · Each adventure starts fresh.', online && realm, online && h('span', {}, 'Use the same name to play together.')),
+      h('div', { class: 'view-tools' },
+        this.hooks.exitLite
+          ? h('a', { class: 'graphics', href: this.hooks.exitLite }, 'Exit Lite mode')
+          : h('label', { class: 'graphics' }, 'Graphics', preset),
+        h('button', { class: 'btn sky-open', type: 'button', onclick: this.hooks.skywatch },
+          icon('M11 2a10 10 0 1 0 11 11 8 8 0 0 1-11-11ZM18 1l1.4 4L23 6.5 19.4 8 18 12l-1.5-4-4-1.5 4-1.5Z'), 'Skywatch')),
+      h('button', { class: 'watch', type: 'button', onclick: this.hooks.watch },
+        icon('M7 3v18l14-9z'), 'Watch First Light', h('small', {}, '0:04')),
     ));
     pick(el);
     dress({});
-    if (!touchy() && !saved) name.focus();
+    if (!quick && !touchy() && !saved) name.focus();
   }
 
   /** The way to the Kindling, the map game, which is a page of its own. It takes the name and element along. */
@@ -214,7 +303,7 @@ export class Ui {
     const realm = realmName();
     return h('a', {
       class: 'door', href: '/kindling/' + (realm === 'main' ? '' : `?realm=${realm}`),
-      onclick: () => name() && localStorage.setItem('ww.kind', JSON.stringify({ name: name(), el: el() })),
+      onclick: () => name() && writeLocal('ww.kind', JSON.stringify({ name: name(), el: el() })),
     }, h('b', {}, 'Play the Kindling'), h('span', {}, 'The wild as a map. Tap to spread your light, and hold more of it than anyone else.'));
   }
 
@@ -228,7 +317,9 @@ export class Ui {
     b.textContent = 'Try again';
   }
 
-  enter() {
+  private exitPractice?: () => void;
+  enter(exitPractice?: () => void) {
+    this.exitPractice = exitPractice;
     $('title').hidden = true;
     $('hud').hidden = false;
     $('touch').hidden = !this.touch;
@@ -258,7 +349,10 @@ export class Ui {
     this.glowBtn = h('button', { class: 'mv sq glow', tabindex: -1, 'aria-label': 'Overglow', ontouchstart: (e: Event) => { e.preventDefault(); this.hooks.special(CAST_ULT); } }, this.glowCover, icon(GLOW_ICON) as unknown as Node, h('kbd', {}, 'R'));
     this.els = ELEMENTS.map((e, i) => h('button', { class: 'e', tabindex: -1, c: css(e.color), 'aria-label': e.name, onclick: () => this.hooks.element(i) }, icon(EL_ICON[i]) as unknown as Node));
 
-    this.chatForm = h('form', { hidden: true, onsubmit: (e: Event) => { e.preventDefault(); this.sendChat(); } }, this.chatCh, this.chatInput);
+    this.chatForm = h('form', { hidden: true, onsubmit: (e: Event) => { e.preventDefault(); this.sendChat(); } },
+      this.chatCh, this.chatInput,
+      this.touch && h('button', { class: 'btn small hot', type: 'submit' }, 'Send'),
+      this.touch && h('button', { class: 'btn small', type: 'button', onclick: () => this.closeChat() }, 'Cancel'));
     this.chatCh.addEventListener('click', () => this.channel(this.ch === 'all' ? 'guild' : 'all'));
     this.chatInput.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') this.closeChat();
@@ -270,23 +364,24 @@ export class Ui {
     });
     this.chatBox = h('div', { class: 'chat' }, this.log, this.chatForm);
     this.boss.append(this.bossName, h('div', { class: 'bar' }, this.bossBar));
-    this.toasts.append(this.boss);
+    this.toasts.append(this.boss, this.lapEl);
     this.cap.append(this.capText, h('div', { class: 'bar' }, this.capBar));
-    this.promptEl.addEventListener('click', () => (this.ask ? this.answer(true) : this.hooks.use()));
+    this.menu.append(
+      ...(['map', 'guild', 'people', 'help'] as const).map((p) => h('button', { class: 'btn small', onclick: () => this.open(p) }, { map: 'Map', guild: 'Factions', people: 'Players', help: 'Help' }[p])),
+      h('button', { class: 'btn small', onclick: () => this.openChat() }, 'Chat'));
+    this.syncMenu();
 
     $('hud').append(
       this.hurtEl,
       this.cross,
-      h('div', { class: 'who' }, this.lvl, h('div', {}, this.nm, h('div', { class: 'bar' }, this.xp), this.statsEl)),
+      h('div', { class: 'who' }, this.lvl, h('div', {}, this.nm, h('div', { class: 'bar' }, this.xp), this.statsEl), this.guildMark),
       this.combatEl,
-      h('div', { class: 'tmenu' },
-        ...(['map', 'guild', 'people', 'help'] as const).map((p) => h('button', { class: 'btn small', onclick: () => this.open(p) }, { map: 'Map', guild: 'Guild', people: 'Players', help: 'Help' }[p])),
-        h('button', { class: 'btn small', onclick: () => this.openChat() }, 'Chat')),
+      this.menu,
       h('div', { class: 'mini', onclick: () => this.open('map') }, this.mini, this.place),
       this.feed,
       this.toasts,
       this.chatBox,
-      h('div', { class: 'hints keys' }, ...[['G', 'Guild'], ['Tab', 'Players'], ['M', 'Map'], ['Enter', 'Chat'], ['B', 'Go home'], ['H', 'Help']].map(([k, t]) => h('div', {}, h('kbd', {}, k), t))),
+      h('div', { class: 'hints keys' }, ...[['G', 'Factions'], ['Tab', 'Players'], ['M', 'Map'], ['Enter', 'Chat'], ['B', 'Go home'], ['H', 'Help']].map(([k, t]) => h('div', {}, h('kbd', {}, k), t))),
       this.cap,
       this.promptEl,
       h('div', { class: 'dock' },
@@ -300,7 +395,15 @@ export class Ui {
   }
 
   progress(p: Progress) {
+    const previous = this.prog;
     this.prog = p;
+    if (this.ch === 'guild' && previous?.gid !== p.gid) {
+      // Never carry a private draft into another channel after a kick or leave.
+      if (this.chatOpen) this.closeChat();
+      this.channel('all');
+    }
+    if (this.guild && this.guild.id !== p.gid) this.setGuild(null);
+    else if (this.guild && this.panelOpen === 'guild' && previous?.spoils !== p.spoils) this.render();
     this.lvl.textContent = String(p.lvl);
     this.xp.style.transform = `scaleX(${p.xp / p.need})`;
     this.nm.textContent = this.roster.get(this.myId)?.name ?? '';
@@ -334,6 +437,7 @@ export class Ui {
         const mv = MOVES[el][i];
         if (m.shown !== mv.name) {
           m.shown = m.name.textContent = mv.name;
+          m.root.setAttribute('aria-label', mv.name);
           m.icon.firstElementChild!.setAttribute('d', KIND_ICON[mv.kind]);
           m.root.style.setProperty('--el', css(ELEMENTS[el].color));
         }
@@ -377,11 +481,26 @@ export class Ui {
     this.hurtEl.style.opacity = String(k);
   }
 
+  lap(label: string) {
+    if (this.lapEl.textContent === label) return;
+    this.lapEl.hidden = !label;
+    this.lapEl.textContent = label;
+  }
+
   toast(m: string, k = '') {
     const t = h('div', { class: `toast ${k}`, role: 'status' }, m);
+    // A full banner, reserved tag or deposit result would otherwise be hidden by the sheet.
+    if (this.panelOpen === 'guild' && (k === 'bad' || k === 'good')) {
+      t.classList.add('faction-feedback');
+      document.querySelector('.faction-feedback')?.remove();
+      document.body.append(t);
+      setTimeout(() => t.remove(), 3600);
+      return;
+    }
     this.toasts.append(t);
     setTimeout(() => t.remove(), 3600);
-    while (this.toasts.children.length > 5) this.toasts.children[1].remove();
+    // Keep the persistent boss and lap displays above the last four notices.
+    while (this.toasts.children.length > 6) this.toasts.children[2].remove();
   }
 
   kill(a: string, b: string, streak: number) {
@@ -420,6 +539,13 @@ export class Ui {
   }
   free(on: boolean) {
     this.freeEl.hidden = !on || this.touch;
+    this.syncMenu();
+  }
+
+  private syncMenu() {
+    // Drag-to-look browsers have no pointer lock and suppress the capture hint.
+    // Their pointer can still use the menu, just like a mouse released with Esc.
+    this.menu.hidden = !!document.pointerLockElement || this.chatOpen || !!this.panelOpen;
   }
 
   // ---------------------------------------------------------------- prompts
@@ -437,6 +563,7 @@ export class Ui {
     const a = this.ask;
     if (!a) return false;
     this.ask = null;
+    if (performance.now() > a.until) return false;
     if (a.kind === 'duel') this.hooks.send({ t: 'duel', op: yes ? 'yes' : 'no', id: a.id as number });
     else if (yes) this.hooks.send({ t: 'guild', op: 'join', id: a.id });
     return true;
@@ -453,25 +580,41 @@ export class Ui {
       const t = `IN COMBAT · ${Math.ceil(combatLeft / 1000)}s — quitting drops all spoils`;
       if (this.combatEl.textContent !== t) this.combatEl.textContent = t;
     } else if (!this.combatEl.hidden) this.combatEl.hidden = true;
-    const key = this.ask ? 'ask' + this.ask.text : (prompt ?? '');
+    const invite = this.ask;
+    const key = invite ?? prompt ?? '';
     if (key === this.promptKey) return;
     this.promptKey = key;
     this.promptEl.hidden = !key;
-    if (this.ask) {
-      this.promptEl.replaceChildren(this.ask.text + '  ', h('kbd', {}, 'Y'), 'Accept  ', h('kbd', {}, 'N'), 'Decline');
-    } else if (prompt) this.promptEl.replaceChildren(h('kbd', {}, 'F'), prompt);
+    if (invite) {
+      // A second invite can replace this one between touchstart and click.
+      const answer = (yes: boolean) => {
+        if (this.ask === invite) this.answer(yes);
+      };
+      if (this.touch) this.promptEl.replaceChildren(
+        h('span', {}, invite.text),
+        h('button', { class: 'btn small hot', onclick: () => answer(true) }, 'Accept'),
+        h('button', { class: 'btn small', onclick: () => answer(false) }, 'Decline'));
+      else this.promptEl.replaceChildren(invite.text + '  ', h('kbd', {}, 'Y'), 'Accept  ', h('kbd', {}, 'N'), 'Decline');
+    } else if (prompt) {
+      if (this.touch) this.promptEl.replaceChildren(h('button', { class: 'btn small', onclick: () => {
+        if (!this.ask && this.promptKey === prompt) this.hooks.use();
+      } }, prompt));
+      else this.promptEl.replaceChildren(h('kbd', {}, 'F'), prompt);
+    }
   }
 
   // ------------------------------------------------------------------- chat
 
   openChat() {
     this.chatOpen = true;
+    this.syncMenu();
     this.chatBox.classList.add('open');
     this.chatForm.hidden = false;
     this.chatInput.focus();
   }
   closeChat() {
     this.chatOpen = false;
+    this.syncMenu();
     this.chatBox.classList.remove('open');
     this.chatForm.hidden = true;
     this.chatInput.value = '';
@@ -503,6 +646,7 @@ export class Ui {
   }
   open(p: NonNullable<Ui['panelOpen']>) {
     this.panelOpen = p;
+    this.syncMenu();
     $('panel').hidden = false;
     if (p === 'guild') this.hooks.send({ t: 'guild', op: 'list' });
     if (p === 'people') this.hooks.send({ t: 'top' });
@@ -512,13 +656,25 @@ export class Ui {
   close() {
     if (!this.panelOpen) return;
     this.panelOpen = null;
+    this.syncMenu();
     this.mapCanvas = null;
     $('panel').hidden = true;
     this.hooks.resume();
   }
 
+  setRealmFeatures(features?: RealmFeatures) {
+    this.features = features;
+    if (this.panelOpen === 'guild' || this.panelOpen === 'help') this.render();
+  }
   setGuild(g: GuildView | null) {
+    const changed = this.guild?.id !== g?.id;
     this.guild = g;
+    this.guildMark.hidden = !g;
+    if (g) this.guildMark.replaceChildren(factionBadge(g));
+    if (changed && this.panelOpen === 'guild') {
+      $('panel').firstElementChild?.scrollTo(0, 0);
+      if (!g) this.hooks.send({ t: 'guild', op: 'list' });
+    }
     if (this.panelOpen === 'guild') this.render();
   }
   setGuilds(l: GuildSummary[]) {
@@ -542,7 +698,8 @@ export class Ui {
     if (root.contains(document.activeElement) && document.activeElement instanceof HTMLInputElement && document.activeElement.type !== 'range') return;
     const scroll = root.firstElementChild?.scrollTop ?? 0;
     const body = { guild: () => this.guildPanel(), people: () => this.peoplePanel(), help: () => this.helpPanel(), map: () => this.mapPanel() }[this.panelOpen!]();
-    root.replaceChildren(h('div', { class: 'sheet' + (this.panelOpen === 'map' ? ' map' : ''), role: 'dialog' }, x, ...body));
+    const kind = this.panelOpen === 'map' ? ' map' : this.panelOpen === 'guild' ? ' factions' : '';
+    root.replaceChildren(h('div', { class: 'sheet' + kind, role: 'dialog' }, x, ...body));
     root.firstElementChild!.scrollTop = scroll;
   }
 
@@ -555,13 +712,25 @@ export class Ui {
     const send = this.hooks.send;
     const carried = this.prog?.spoils ?? 0;
     if (g) {
-      const mine = g.members.find((m) => m.leader)?.name === this.roster.get(this.myId)?.name;
+      const house = factionFor(g.id);
+      const mine = !house && g.members.some((m) => m.leader && m.name === this.roster.get(this.myId)?.name);
       const others = this.guilds.filter((o) => o.id !== g.id);
       return [
-        h('h2', {}, g.name, g.raidable ? h('span', { class: 'badge raid' }, 'RAIDABLE') : null),
-        h('p', {},
-          this.tag(g.tag, g.col),
-          `${g.score} renown · Vault ${g.vault} spoils · Power ${g.power}/${g.maxPower} · Beacons ${g.beacons}/${g.maxBeacons} · ${g.open ? 'open' : 'invite only'}`),
+        factionHeader(g),
+        house && this.exitPractice && h('button', { class: 'btn small', onclick: () => reviewRally({ banner: house.tag }) }, 'Share this banner'),
+        h('div', { class: 'faction-stats' },
+          h('span', {}, h('b', {}, String(g.score)), ' renown'),
+          h('span', {}, h('b', {}, String(g.vault)), ' in vault'),
+          h('span', {}, h('b', {}, `${g.power}/${g.maxPower}`), ' power', g.raidable && h('span', { class: 'badge raid' }, 'RAIDABLE')),
+          h('span', {}, h('b', {}, `${g.beacons}/${g.maxBeacons}`), ' beacons')),
+        lanternDrive(g, carried, () => send({ t: 'guild', op: 'deposit' })),
+        h('div', { class: 'foot2' },
+          h('button', { class: 'btn small', disabled: g.beacons <= 0, onclick: () => { send({ t: 'guild', op: 'home' }); this.close(); } }, house ? 'Faction home' : 'Guild home'),
+          mine && h('button', { class: 'btn small', onclick: () => send({ t: 'guild', op: 'sethome' }) }, 'Set home here'),
+          mine && h('button', { class: 'btn small', onclick: () => send({ t: 'guild', op: 'open' }) }, g.open ? 'Make invite only' : 'Open guild'),
+          h('button', { class: 'btn small', onclick: () => this.open('people') }, 'Invite players'),
+          h('button', { class: 'btn small', onclick: () => send({ t: 'guild', op: 'leave' }) }, house ? 'Leave faction' : 'Leave guild')),
+        h('h3', {}, 'Members · ' + g.members.filter(m => m.online).length + ' online'),
         h('table', {}, h('tbody', {}, ...g.members.map((m) => h('tr', { class: m.online ? '' : 'off' },
           h('td', {}, m.name + (m.leader ? ' (leader)' : '')),
           h('td', {}, `Lv ${m.lvl}`),
@@ -570,15 +739,8 @@ export class Ui {
           h('td', { class: 'act' }, mine && !m.leader && h('span', {},
             h('button', { class: 'btn small', onclick: () => send({ t: 'guild', op: 'lead', id: m.pid }) }, 'Lead'), ' ',
             h('button', { class: 'btn small', onclick: () => send({ t: 'guild', op: 'kick', id: m.pid }) }, 'Kick'))))))),
-        h('p', {}, 'Bank spoils at the Hearth or a friendly beacon. If guild power drops below 5 per beacon, rivals can raid beacons 2× faster and plunder 15% of your vault.'),
-        h('div', { class: 'foot2' },
-          h('button', { class: 'btn small hot', disabled: carried <= 0, onclick: () => send({ t: 'guild', op: 'deposit' }) }, `Deposit spoils (${carried})`),
-          h('button', { class: 'btn small', disabled: g.beacons <= 0, onclick: () => { send({ t: 'guild', op: 'home' }); this.close(); } }, 'Guild home'),
-          mine && h('button', { class: 'btn small', onclick: () => send({ t: 'guild', op: 'sethome' }) }, 'Set home here'),
-          mine && h('button', { class: 'btn small', onclick: () => send({ t: 'guild', op: 'open' }) }, g.open ? 'Make invite only' : 'Open guild'),
-          h('button', { class: 'btn small', onclick: () => this.open('people') }, 'Invite players'),
-          h('button', { class: 'btn small', onclick: () => send({ t: 'guild', op: 'leave' }) }, 'Leave guild')),
-        others.length > 0 && h('h3', {}, 'Diplomacy & other guilds'),
+        h('p', {}, 'If power drops below 5 per beacon, rivals can raid beacons twice as fast and plunder 15% of your vault.'),
+        others.length > 0 && h('h3', {}, house ? 'Other banners' : 'Diplomacy & other guilds'),
         others.length > 0 && h('table', {}, h('tbody', {}, ...others.map((o) => {
           const isAlly = g.allies.includes(o.id);
           const isEnemy = g.enemies.includes(o.id);
@@ -594,12 +756,13 @@ export class Ui {
             h('td', { class: 'n' }, `${o.beacons}/${o.maxBeacons} lit`),
             h('td', { class: 'n' }, `Vault ${o.vault}`),
             h('td', { class: 'act' }, mine && h('span', {},
-              !isAlly && h('button', { class: 'btn small', onclick: () => send({ t: 'guild', op: 'ally', id: o.id }) }, asked ? 'Accept ally' : 'Ally'), ' ',
+              !isAlly && !factionFor(o.id) && h('button', { class: 'btn small', onclick: () => send({ t: 'guild', op: 'ally', id: o.id }) }, asked ? 'Accept ally' : 'Ally'), ' ',
               !isEnemy && h('button', { class: 'btn small', onclick: () => send({ t: 'guild', op: 'enemy', id: o.id }) }, 'Enemy'), ' ',
               (isAlly || isEnemy) && h('button', { class: 'btn small', onclick: () => send({ t: 'guild', op: 'neutral', id: o.id }) }, 'Neutral'))));
         }))),
       ];
     }
+    const guilds = this.guilds.filter((o) => !factionFor(o.id));
     const name = h('input', { class: 'field', maxlength: 22, placeholder: 'Guild name', 'aria-label': 'Guild name' });
     const tag = h('input', { class: 'field', maxlength: 4, placeholder: 'TAG', 'aria-label': 'Tag, 2 to 4 letters' });
     let col = 0;
@@ -608,23 +771,23 @@ export class Ui {
       sws.forEach((s, k) => s.setAttribute('aria-pressed', String(k === i)));
     } }));
     return [
-      h('h2', {}, 'Guilds'),
-      h('p', {}, 'Guildmates cannot hurt each other. Together you can hold beacons.'),
-      h('h3', {}, 'Found your own'),
+      h('h2', {}, this.features?.factions ? 'Choose a faction' : 'Guilds'),
+      this.features?.factions && h('p', {}, 'Fly a banner, hold beacons and pool spoils in the Lantern Drive. Any element can join.'),
+      this.features?.factions && recruitment(this.guilds, (id) => send({ t: 'guild', op: 'enlist', id })),
+      h('h3', {}, 'Found your own guild'),
+      h('p', {}, 'Lead a crew, choose allies and set a home beacon. Guildmates cannot hurt each other.'),
       h('form', { class: 'form', onsubmit: (e: Event) => {
         e.preventDefault();
         send({ t: 'guild', op: 'create', name: name.value, tag: tag.value, col });
         (document.activeElement as HTMLElement)?.blur();
       } }, name, tag, h('div', { class: 'looks' }, ...sws), h('button', { class: 'btn hot', type: 'submit' }, 'Found guild')),
-      h('h3', {}, 'Join one'),
-      this.guilds.length
-        ? h('table', {}, h('tbody', {}, ...this.guilds.map((o) => h('tr', {},
-          h('td', {}, this.tag(o.tag, o.col), o.name),
-          h('td', { class: 'n' }, `${o.size} in`),
-          h('td', { class: 'n' }, `${o.beacons} lit`),
-          h('td', { class: 'n' }, `${o.score} renown`),
-          h('td', { class: 'act' }, h('button', { class: 'btn small', disabled: !o.open, onclick: () => send({ t: 'guild', op: 'join', id: o.id }) }, o.open ? 'Join' : 'Invite only'))))))
-        : h('p', {}, 'Nobody has founded a guild here yet.'),
+      guilds.length > 0 && h('h3', {}, 'Player guilds'),
+      guilds.length > 0 && h('table', {}, h('tbody', {}, ...guilds.map((o) => h('tr', {},
+        h('td', {}, this.tag(o.tag, o.col), o.name),
+        h('td', { class: 'n' }, `${o.size} in`),
+        h('td', { class: 'n' }, `${o.beacons} lit`),
+        h('td', { class: 'n' }, `${o.score} renown`),
+        h('td', { class: 'act' }, h('button', { class: 'btn small', disabled: !o.open, onclick: () => send({ t: 'guild', op: 'join', id: o.id }) }, o.open ? 'Join' : 'Invite only')))))),
     ];
   }
 
@@ -652,26 +815,75 @@ export class Ui {
 
   private mapPanel(): Child[] {
     this.mapCanvas = h('canvas', { width: 1100, height: 1100 });
-    return [this.mapCanvas];
+    return [this.mapCanvas, this.touch && h('button', { class: 'btn small map-home', onclick: () => {
+      this.close();
+      this.hooks.send({ t: 'home' });
+    } }, 'Go home')];
+  }
+
+  // An Auto transition must not replace a slider while the player drags it.
+  refreshGraphics() {
+    this.renderMode.replaceChildren(this.hooks.graphicsStatus());
   }
 
   private helpPanel(): Child[] {
+    this.refreshGraphics();
     const el = this.prog?.el ?? 0;
+    const end = h('button', { class: 'btn small', type: 'button' }, 'End practice');
+    let confirmExit = false;
+    end.addEventListener('click', () => {
+      if (confirmExit) return this.exitPractice?.();
+      confirmExit = true;
+      end.textContent = 'Discard practice and return to title';
+    });
     const vol = h('input', { type: 'range', min: 0, max: 1, step: 0.05, value: getVolume(), id: 'vol' });
     vol.addEventListener('input', () => setVolume(Number(vol.value)));
-    const sens = h('input', { type: 'range', min: 0.3, max: 2.5, step: 0.1, value: localStorage.getItem('ww.sens') ?? 1, id: 'sens' });
+    const effects = h('input', { type: 'range', min: 0, max: 1, step: 0.05, value: getSfxVolume(), id: 'effects' });
+    effects.addEventListener('input', () => setSfxVolume(Number(effects.value)));
+    effects.addEventListener('change', () => sfx('gate'));
+    const sens = h('input', { type: 'range', min: 0.3, max: 2.5, step: 0.1, value: readLocal('ww.sens') ?? 1, id: 'sens' });
     sens.addEventListener('input', () => this.hooks.sens(Number(sens.value)));
-    const opts = ['auto', 'high', 'medium', 'low'].map((q) => h('button', { class: 'btn small', 'aria-pressed': String(q === this.quality), onclick: () => {
-      this.quality = q;
-      localStorage.setItem('ww.quality', q);
-      this.hooks.quality(q);
+    const opts = Object.entries(graphics).map(([q, label]) => h('button', { class: 'btn small', 'aria-pressed': String(q === this.quality), onclick: () => {
+      this.changeQuality(q);
       this.render();
-    } }, q[0].toUpperCase() + q.slice(1)));
+    } }, label));
+    const rayOpts = Object.entries(tracing).map(([mode, label]) => h('button', {
+      class: 'btn small', 'aria-pressed': String(mode === this.trace), onclick: () => {
+        this.trace = traceMode(mode);
+        writeLocal('ww.trace', this.trace);
+        this.hooks.trace(this.trace);
+        this.render();
+      },
+    }, label));
     const keys: [string, string][] = [['WASD', 'Move'], ['Space', 'Jump, hold to float'], ['Shift', 'Dodge'], ['Left click', 'Basic attack'], ['Right click', 'Second move'], ['Q', 'Third move'], ['E', 'Fourth move'], ['C', `Fifth move, from level ${SLOT_LEVELS[4]}`], ['V', `Sixth move, from level ${SLOT_LEVELS[5]}`], ['R', 'Overglow, when full'], ['1-5', 'Switch element'], ['F', 'Use a shrine'], ['B', 'Go home'], ['Enter', 'Chat'], ['P', 'Show ping']];
     return [
-      h('h2', {}, 'How it works'),
+      h('h2', {}, 'Settings'),
+      this.exitPractice && end,
+      h('div', { class: 'set' },
+        h('label', { for: 'vol' }, 'Master volume'), vol,
+        h('label', { for: 'effects' }, 'Sound effects'), effects,
+        h('label', { for: 'sens' }, 'Look speed'), sens,
+        h('span', {}, 'Graphics'), this.hooks.exitLite ? h('span', {}, 'Lite mode') : h('div', { class: 'opts' }, ...opts),
+        this.hooks.rays && h('span', {}, 'Ray tracing'),
+        this.hooks.rays && h('div', { class: 'opts', role: 'group', 'aria-label': 'Ray tracing' }, ...rayOpts)),
+      this.renderMode,
+      h('p', {}, this.hooks.exitLite
+        ? 'Lite uses smaller textures and turns off shadows and rays. Exit Lite mode on the title screen to use your saved settings.'
+        : 'Auto trades resolution and detail for smoother play, then restores them when it can. HD favours sharpness.'),
+      this.hooks.rays && h('p', {}, 'Screen-space rays add close shadows and water reflections. Auto enables them on High and HD. Only objects in view can appear in reflections.'),
+      h('h3', {}, 'How it works'),
       h('p', {}, `You start with one element. Shrines teach the rest, at levels 2, 4, 6 and 8. Every element opens a fifth move at level ${SLOT_LEVELS[4]} and a sixth at level ${SLOT_LEVELS[5]}. Creatures, duels and beacons all give experience. Nobody can hurt you inside the Hearth’s lamp posts; past them, anyone can.`),
-      h('div', { class: 'keys' }, ...keys.map(([k, t]) => h('div', {}, h('kbd', {}, k), ' ' + t))),
+      this.touch
+        ? h('p', {}, 'Move with the stick and drag the view to aim. Hold Jump to float. Tap an element to switch and a move to cast. The curved arrow dodges and the rainbow star triggers Overglow. To return to the Hearth, open Map, tap Go home and stand still out of combat.')
+        : h('div', { class: 'keys' }, ...keys.map(([k, t]) => h('div', {}, h('kbd', {}, k), ' ' + t))),
+      h('h3', {}, 'Lantern Run'),
+      h('p', {}, 'Cross the gold ring beside the north path in the Hearth. Chase gold, use the mint ring to plan your turn, then race back through the first ring. Blinking resets the lap. A firefly replays your best lap. Each ring shows how far ahead or behind you are. Replays stay on this device.'),
+      this.features?.perfectDodge && h('h3', {}, 'Perfect dodge'),
+      this.features?.perfectDodge && h('p', {}, 'Dodge just as a hit lands to recover the ' + DODGE.cost + ' Focus you spent and gain up to ' + DODGE.perfectGlow + ' Glow. Watch for a mint flash.'),
+      h('h3', {}, 'Factions'),
+      h('p', {}, (this.touch ? 'Tap Factions' : 'Open Factions with G') + (this.features?.factions
+        ? ' to join a banner or found a guild. Bring spoils back to the Hearth and deposit them to fill the Lantern Drive. Every full bar earns renown and a burst of Glow.'
+        : ' to join or found a guild. Deposit spoils at the Hearth or a beacon you hold to earn renown.')),
       h('h3', {}, `${ELEMENTS[el].name} moves`),
       h('div', { class: 'book' }, ...MOVES[el].map((m, i) => {
         const shut = (this.prog?.lvl ?? 1) < SLOT_LEVELS[i];
@@ -679,8 +891,6 @@ export class Ui {
       })),
       h('h3', {}, 'Reactions'),
       h('p', {}, 'Volt on a soaked target conducts. Ember on soaked bursts into steam. Stone on soaked mires them in place. Gale on a burning target spreads the fire. Tide on burning quenches for extra damage.'),
-      h('h3', {}, 'Settings'),
-      h('div', { class: 'set' }, h('label', { for: 'vol' }, 'Sound'), vol, h('label', { for: 'sens' }, 'Look speed'), sens, h('span', {}, 'Graphics'), h('div', { class: 'opts' }, ...opts)),
     ];
   }
 }

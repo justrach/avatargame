@@ -157,7 +157,7 @@ export const MOB_MEND = 106;
 export const MOB_DRAIN = 107;
 export const MOB_ERUPT = 108;
 
-export const DODGE = { cd: 1.9, cost: 14, impulse: 21, iframes: 0.28 };
+export const DODGE = { cd: 1.9, cost: 14, impulse: 21, iframes: 0.28, perfectWindow: 0.14, perfectGlow: 12 };
 export const OVERGLOW = { ttl: 9, cdMul: 0.38, dmgMul: 1.2 };
 /** Walking speed while holding a beam, and while braced for a counter. */
 export const CHANNEL_SPEED = 0.4;

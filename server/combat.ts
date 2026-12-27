@@ -1,6 +1,6 @@
 import { applyBlink, applyImpulse, type Cmd, type Mods } from '../shared/physics.ts';
 import {
-  DODGE, EMBER, GALE, MOB_LOB, MOB_NOVA, MOB_SLAM, MOB_SPIT, MOB_SWEEP, moveIndex, MOVES, OVERGLOW, RECALL_LOCK, RX_BRAND, RX_CONDUCT, RX_MIRED,
+  DODGE, EMBER, GALE, MAX_FOCUS, MOB_LOB, MOB_NOVA, MOB_SLAM, MOB_SPIT, MOB_SWEEP, moveIndex, MOVES, OVERGLOW, RECALL_LOCK, RX_BRAND, RX_CONDUCT, RX_MIRED,
   RX_QUENCH, RX_STEAM, RX_WILDFIRE, SLOT_LEVELS, STONE, TIDE, VOLT, type Move,
 } from '../shared/moves.ts';
 import { LOB_DELAY, SWEEP_ARC, SWEEP_RANGE } from '../shared/mobs.ts';
@@ -111,7 +111,11 @@ function control(sim: Sim, u: Unit, stun: number, root: number) {
 /** One hit of a move: elemental reactions, damage, status effects and knockback. */
 export function strike(sim: Sim, src: Fighter, tgt: Fighter, el: number, mv: Partial<Move>, dmg: number, dx: number, dz: number): boolean {
   const now = sim.now;
-  if (!canHurt(sim, src, tgt) || tgt.st.iframe > now) return false;
+  if (!canHurt(sim, src, tgt)) return false;
+  if (tgt.st.iframe > now) {
+    if (dmg > 0 && isPlayer(tgt)) perfectDodge(sim, tgt);
+    return false;
+  }
   const s = tgt.st;
   if (s.counter > now && isPlayer(tgt)) {
     // Braced: the whole hit is swallowed, statuses and all, and the ground answers for it.
@@ -357,10 +361,21 @@ export function dodge(sim: Sim, p: Player, c: Cmd, m: Mods) {
   p.cds.set('dodge', Math.max(sim.now, ready) + DODGE.cd);
   p.focus -= DODGE.cost;
   interrupt(p);
+  // An attack already covered by spawn protection cannot pay for a dodge.
+  p.st.perfectUntil = p.st.iframe > sim.now ? 0 : sim.now + DODGE.perfectWindow;
   p.st.iframe = Math.max(p.st.iframe, sim.now + DODGE.iframes);
   const yaw = Math.hypot(c.mx, c.mz) > 0.1 ? Math.atan2(c.mx, c.mz) : c.yaw;
   applyImpulse(p.b, yaw, DODGE.impulse, 0);
   sim.emit(p.b.x, p.b.z, ['c', p.id, 99]);
+}
+
+function perfectDodge(sim: Sim, p: Player) {
+  if (p.st.perfectUntil <= sim.now) return;
+  p.st.perfectUntil = 0;
+  p.focus = Math.min(MAX_FOCUS, p.focus + DODGE.cost);
+  const oldGlow = p.glow;
+  p.glow = Math.min(100, p.glow + DODGE.perfectGlow);
+  sim.emit(p.b.x, p.b.z, ['perfect', p.id, Math.floor(p.glow) - Math.floor(oldGlow)]);
 }
 
 export function overglow(sim: Sim, p: Player) {
@@ -473,12 +488,19 @@ function tickShot(sim: Sim, s: Shot, dt: number) {
   // Nearest thing along this tick's path wins, so walls really do block.
   let tHit = Infinity;
   let target: Fighter | null = null;
+  let dodges: [Player, number][] | undefined;
   for (const u of sim.units()) {
-    if (u === s.src || u.dead || !canHurt(sim, s.src, u) || u.st.iframe > sim.now) continue;
+    if (!canHurt(sim, s.src, u)) continue;
     const cy = u.b.y + u.height / 2;
     const t = Math.min(1, Math.max(0, ((u.b.x - s.x) * dx + (cy - s.y) * dy + (u.b.z - s.z) * dz) / len2));
     const py = s.y + dy * t;
     if (Math.hypot(u.b.x - s.x - dx * t, u.b.z - s.z - dz * t) < u.radius + rad && py > u.b.y - rad && py < u.b.y + u.height + rad && t < tHit) {
+      // Pass through invulnerable bodies. Wait for the blocking test before
+      // rewarding anyone, since a nearer wall or another body can stop the shot.
+      if (u.st.iframe > sim.now) {
+        if (s.dmg > 0 && u.st.perfectUntil > sim.now && isPlayer(u)) (dodges ??= []).push([u, t]);
+        continue;
+      }
       tHit = t;
       target = u;
     }
@@ -498,6 +520,7 @@ function tickShot(sim: Sim, s: Shot, dt: number) {
     });
     if (blocked) tHit = t;
   }
+  if (dodges) for (const [p, at] of dodges) if (at < tHit) perfectDodge(sim, p);
   const t = Math.min(1, tHit);
   s.x += dx * t;
   s.y += dy * t;
@@ -597,7 +620,8 @@ function tickZone(sim: Sim, z: Zone, dt: number) {
       u.b.vx += (dx / d) * pull * 4 * dt * heavy;
       u.b.vz += (dz / d) * pull * 4 * dt * heavy;
     }
-    if (pulse && z.mv.dps) strike(sim, z.src, u, z.el, { burn: z.mv.burn }, z.mv.dps * 0.5 * z.mul, dx, dz);
+    // Lingering damage can be avoided but cannot earn a perfect dodge.
+    if (pulse && z.mv.dps && u.st.iframe <= now) strike(sim, z.src, u, z.el, { burn: z.mv.burn }, z.mv.dps * 0.5 * z.mul, dx, dz);
   }
 }
 

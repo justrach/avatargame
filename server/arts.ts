@@ -294,6 +294,7 @@ function tickTether(sim: Sim, t: Tether, dt: number) {
   }
   if (now < t.next) return;
   t.next = now + 0.5;
+  if (tgt.st.iframe > now) return; // Ongoing tether damage cannot earn a perfect dodge.
   const before = tgt.hp;
   strike(sim, src, tgt, t.el, { soak: t.soak || undefined }, t.dps * 0.5, 0, 0);
   if (t.drain && !src.dead && tgt.hp < before) {

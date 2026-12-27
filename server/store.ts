@@ -25,6 +25,7 @@ export interface GuildRec {
   leader: string;
   score: number;
   vault?: number;
+  drive?: number;
   home?: string;
   allies?: string[];
   enemies?: string[];

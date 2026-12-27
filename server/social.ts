@@ -1,3 +1,4 @@
+import { DRIVE_GLOW, DRIVE_GOAL, DRIVE_RENOWN, FACTIONS, factionFor, GUILD_CAP } from '../shared/factions.ts';
 import { ATTUNE_LEVELS, ELEMENTS } from '../shared/moves.ts';
 import { GUILD_COLORS, type BeaconView, type DropView, type GuildSummary, type GuildView } from '../shared/protocol.ts';
 import { inHearth, RING, type Landmark } from '../shared/world.ts';
@@ -19,7 +20,6 @@ export interface LootDrop extends DropView {
 
 const BEACON_R = 10;
 const CAPTURE_SECS = 12;
-const GUILD_CAP = 40;
 const RESPAWN = 5;
 const RECALL = 4;
 
@@ -543,7 +543,7 @@ export class Social {
     return {
       id: g.id, name: g.name, tag: g.tag, col: g.col, open: g.open, score: g.score, beacons: this.held(gid),
       power: this.guildPower(gid), maxPower: this.guildMaxPower(gid), maxBeacons: this.maxBeacons(gid),
-      raidable: this.isRaidable(gid), vault: Math.floor(g.vault ?? 0), home: g.home ?? '',
+      raidable: this.isRaidable(gid), vault: Math.floor(g.vault ?? 0), drive: g.drive ?? 0, home: g.home ?? '',
       allies: [...(g.allies ?? [])], enemies: [...(g.enemies ?? [])], allyAsks: [...(g.allyAsks ?? [])],
       members: this.members(gid)
         .map(({ rec, online }) => ({ pid: rec.pid, name: rec.name, lvl: rec.lvl, online, leader: rec.pid === g.leader, power: Math.round(rec.power ?? MAX_POWER) }))
@@ -577,15 +577,47 @@ export class Social {
     for (const p of this.online(gid)) this.sim.send(p, { t: 'chat', ch: 'sys', m });
   }
 
+  /** Starter factions have no founder privileges. The first volunteer joins like anyone else. */
+  private enlist(p: Player, id: string) {
+    const f = factionFor(id);
+    if (!f) return this.sim.toast(p, 'Unknown faction.', 'bad');
+    let g = this.guilds.get(f.id);
+    if (!g) {
+      // A guild from before factions launched keeps its name, tag and membership.
+      for (const other of this.guilds.values()) {
+        if (other.tag === f.tag || other.name.toLowerCase() === f.name.toLowerCase())
+          return this.sim.toast(p, 'An older guild already uses this banner. Choose another faction.', 'bad');
+      }
+      g = ensureGuild({ id: f.id, name: f.name, tag: f.tag, col: f.col, leader: '', open: true, score: 0 });
+      this.guilds.set(g.id, g);
+      this.sim.store.saveGuild(g);
+    }
+    this.enter(p, g);
+  }
+
+  private rewardDrive(gid: string, rounds: number) {
+    for (const q of this.online(gid)) {
+      const before = Math.floor(q.glow);
+      if (!q.dead && !q.duel) q.glow = Math.min(100, q.glow + rounds * DRIVE_GLOW);
+      const gain = Math.floor(q.glow) - before;
+      const message = `Lantern Drive · +${rounds * DRIVE_RENOWN} renown` + (gain ? ` · +${gain} Glow` : '');
+      this.sim.toast(q, message, 'good');
+    }
+  }
+
   guildOp(p: Player, m: any) {
     const sim = this.sim;
     const mine = this.guilds.get(p.rec.gid);
-    const lead = mine?.leader === p.rec.pid;
+    const lead = !!mine?.leader && mine.leader === p.rec.pid;
+    if (m.op === 'enlist' || m.op === 'join' || m.op === 'create') {
+      if (mine) return sim.toast(p, 'Leave your guild first.', 'bad');
+      if (p.dead || p.duel || this.inCombat(p)) return sim.toast(p, 'Wait until you are alive and out of battle.', 'bad');
+    }
     switch (m.op) {
       case 'list': {
         const list: GuildSummary[] = [...this.guilds.values()]
           .sort((a, b) => b.score - a.score)
-          .slice(0, 40)
+          .filter((g, i) => i < 40 || factionFor(g.id))
           .map((g) => ({
             id: g.id, name: g.name, tag: g.tag, col: g.col, open: g.open, score: g.score,
             beacons: this.held(g.id), size: this.members(g.id).length,
@@ -594,12 +626,15 @@ export class Social {
           }));
         return sim.send(p, { t: 'guilds', list });
       }
+      case 'enlist':
+        return this.enlist(p, m.id);
       case 'create': {
-        if (mine) return sim.toast(p, 'Leave your guild first.', 'bad');
         const name = clean(m.name, 22);
         const tag = clean(m.tag, 4).toUpperCase();
         if (name.length < 3) return sim.toast(p, 'Guild names need at least 3 letters.', 'bad');
         if (!/^[\p{L}\p{N}]{2,4}$/u.test(tag)) return sim.toast(p, 'Tags are 2 to 4 letters or numbers.', 'bad');
+        if (FACTIONS.some((f) => f.name.toLowerCase() === name.toLowerCase() || f.tag === tag))
+          return sim.toast(p, 'That name or tag belongs to a faction.', 'bad');
         for (const g of this.guilds.values()) {
           if (g.name.toLowerCase() === name.toLowerCase()) return sim.toast(p, 'That guild name is taken.', 'bad');
           if (g.tag === tag) return sim.toast(p, 'That tag is taken.', 'bad');
@@ -618,7 +653,6 @@ export class Social {
       case 'join': {
         const g = this.guilds.get(String(m.id));
         if (!g) return sim.toast(p, 'That guild is gone.', 'bad');
-        if (mine) return sim.toast(p, 'Leave your guild first.', 'bad');
         if (!g.open && !p.invites.has(g.id)) return sim.toast(p, `${g.name} is invite only.`, 'bad');
         return this.enter(p, g);
       }
@@ -671,14 +705,20 @@ export class Social {
         ensureGuild(mine);
         p.rec.spoils = 0;
         mine.vault = (mine.vault ?? 0) + amount;
+        // Count only new deposits. Raids change the balance, never past milestones.
+        const before = mine.drive ?? 0;
+        mine.drive = before + amount;
+        const rounds = Math.floor(mine.drive / DRIVE_GOAL) - Math.floor(before / DRIVE_GOAL);
         const renown = Math.floor(amount / 2);
-        mine.score += renown;
+        mine.score += renown + rounds * DRIVE_RENOWN;
         sim.store.save(p.rec);
         sim.store.saveGuild(mine);
         sim.pushProgress(p);
         this.pushGuild(mine.id);
         sim.onFactionEvent?.('deposit', `${p.rec.name} banked ${amount} spoils in ${mine.name}`, mine.tag, amount);
-        return sim.toast(p, `Deposited ${amount} spoils (+${renown} renown).`, 'good');
+        sim.toast(p, `Deposited ${amount} spoils (+${renown} renown).`, 'good');
+        if (rounds) this.rewardDrive(mine.id, rounds);
+        return;
       }
       case 'sethome': {
         if (!mine || !lead) return;
@@ -704,6 +744,7 @@ export class Social {
         if (!mine || !lead) return;
         const other = this.guilds.get(String(m.id));
         if (!other || other === mine) return;
+        if (factionFor(other.id)) return sim.toast(p, 'Starter factions have no leader to accept an alliance.', 'bad');
         ensureGuild(mine);
         ensureGuild(other);
         mine.enemies = mine.enemies!.filter((id) => id !== other.id);
@@ -771,6 +812,15 @@ export class Social {
     const sim = this.sim;
     const rest = this.members(g.id);
     if (!rest.length) {
+      for (const [key, gid] of this.owners)
+        if (gid === g.id) {
+          this.owners.delete(key);
+          sim.store.saveBeacon(key, '');
+        }
+      for (const [key, claim] of this.capture) if (claim.gid === g.id) this.capture.delete(key);
+      sim.broadcast({ t: 'beacons', list: this.beaconViews() });
+      // Keep the banner and vault for future recruits but award no passive income.
+      if (factionFor(g.id)) return;
       this.guilds.delete(g.id);
       this.dirtyScores.delete(g.id);
       sim.store.dropGuild(g.id);
@@ -785,12 +835,6 @@ export class Social {
           this.pushGuild(other.id);
         }
       }
-      for (const [key, gid] of [...this.owners])
-        if (gid === g.id) {
-          this.owners.delete(key);
-          sim.store.saveBeacon(key, '');
-        }
-      sim.broadcast({ t: 'beacons', list: this.beaconViews() });
       return;
     }
     if (g.leader === pid) {
@@ -809,8 +853,10 @@ export class Social {
     if (p.chatBudget < 1) return this.sim.toast(p, 'Slow down a little.');
     p.chatBudget--;
     const g = this.guilds.get(p.rec.gid);
-    const to = ch === 'guild' && g ? this.online(g.id) : [...this.sim.players.values()];
-    const msg = { t: 'chat', ch: ch === 'guild' && g ? 'guild' : 'all', from: p.rec.name, id: p.id, tag: g?.tag, col: g?.col, m } as const;
+    // A guild message can arrive just after the sender was removed. Never make it public.
+    if (ch === 'guild' && !g) return this.sim.toast(p, 'Guild message not sent. You are no longer in a guild.', 'bad');
+    const to = ch === 'guild' ? this.online(p.rec.gid) : [...this.sim.players.values()];
+    const msg = { t: 'chat', ch, from: p.rec.name, id: p.id, tag: g?.tag, col: g?.col, m } as const;
     for (const q of to) this.sim.send(q, msg);
   }
 

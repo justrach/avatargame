@@ -184,7 +184,11 @@ export function cells(seed: number, u: number, v: number, n: number, jitter: num
       const wy = mod(cy, n);
       const px = cx + 0.5 + (hash(seed, wx, wy) - 0.5) * jitter;
       const py = cy + 0.5 + (hash(seed + 7, wx, wy) - 0.5) * jitter;
-      const d = Math.hypot(px - x, py - y);
+      // Compare squared cell distances. Only the closest two candidates need
+      // a square root, and the offsets stay within two cells on each axis.
+      const dx = px - x;
+      const dy = py - y;
+      const d = dx * dx + dy * dy;
       if (d < d1) {
         d2 = d1;
         d1 = d;
@@ -193,8 +197,8 @@ export function cells(seed: number, u: number, v: number, n: number, jitter: num
         out.y = py / n;
       } else if (d < d2) d2 = d;
     }
-  out.d1 = d1;
-  out.d2 = d2;
+  out.d1 = Math.sqrt(d1);
+  out.d2 = Math.sqrt(d2);
   return out;
 }
 
